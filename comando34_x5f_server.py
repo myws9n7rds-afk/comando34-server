@@ -128,7 +128,7 @@ button{background:#7CFC00;border:0;padding:15px;border-radius:12px;font-weight:9
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}.box{background:#0a150a;border:1px solid #234023;border-radius:10px;padding:8px;font-size:13px}.box b{display:block;color:#9ca3af;font-size:11px}
 .bar{height:10px;background:#222;border-radius:20px;overflow:hidden}.fill{height:100%;background:#7CFC00}
 </style></head><body>
-<div class='top'><h1>COMANDO 34</h1><div>CAZANDO LA QUE MAS SE ACERCA AL 10/10</div><div class='ver'>V4 RADAR - Si ves V4 RADAR es el nuevo. Si no lo ves, es cache viejo.</div>
+<div class='top'><h1>COMANDO 34</h1><div>CAZANDO LA QUE MAS SE ACERCA AL 10/10</div><div class='ver'>V4.2 CORREGIDO - Si ves V4.2 CORREGIDO es el nuevo. Si no lo ves, es cache viejo.</div>
 <div class='radar'><div class='dot' style='left:30%;top:35%'></div><div class='dot' style='left:62%;top:28%'></div><div class='dot' style='left:55%;top:62%'></div><div class='dot' style='left:38%;top:68%'></div></div>
 <div id='status'>DESPERTANDO SERVIDOR...</div><p></p><button onclick='scan()'>ACTIVAR ESCANEO</button></div>
 <div class='card'><b>Parametros acordados - Como califica:</b><br>1. Entrar temprano (FDV bajo) - 3 pts<br>2. Liquidez bloqueada / alta - 2 pts<br>3. Holders repartidos (operaciones altas) - 2 pts<br>4. Comunidad + narrativa (momentum) - 1 pt<br>5. Volumen real explotando - Ratio Vol/MC 1.8x o mas - 2 pts<br>Total 10 pts. 10 perfecta, 8-9 muy cerca, 6-7 se acerca, menos de 6 no sale. Ordenado por nota, no por volumen.</div>
@@ -138,7 +138,7 @@ let n=0;
 async function scan(){n=0;tryScan()}
 async function tryScan(){
  n++;
- document.getElementById('status').textContent='DESPERTANDO SERVIDOR... Intento '+n+' de 8 - DexScreener tarda 10-20s, no cierres la pagina...';
+ document.getElementById('status').textContent='DESPERTANDO SERVIDOR... Intento '+n+' de 12 - Render tarda hasta 50s en despertar, no cierres tarda 10-20s, no cierres la pagina...';
  try{
   const r=await fetch('/scan?t='+Date.now());
   const d=await r.json();
@@ -147,9 +147,9 @@ async function tryScan(){
    document.getElementById('list').innerHTML=d.tokens.map(t=>'<div class="card"><div style="display:flex;justify-content:space-between"><b>'+t.name+' '+t.symbol+'</b><span class="score">'+t.score+'/10</span></div><span class="pill">'+t.chain+'</span> <span class="pill">'+(t.source_detail||'')+'</span><div class="bar"><div class="fill" style="width:'+(t.score*10)+'%"></div></div><div class="grid"><div class="box"><b>Precio</b>$'+t.price+'</div><div class="box"><b>Volumen 24h</b>$'+t.volume+'</div><div class="box"><b>Market Cap / FDV</b>$'+t.marketCap+'</div><div class="box"><b>Ratio Vol/MC</b>'+t.ratio+'x</div><div class="box"><b>Momentum 1h</b>'+t.momentum1h+'%</div><div class="box"><b>Momentum 24h</b>'+t.momentum24h+'%</div><div class="box"><b>Liquidez</b>$'+t.liquidity+'</div><div class="box"><b>Operaciones 24h</b>'+t.txns+'</div></div><p><b>'+t.verdict+'</b><br><span class="warn">'+(t.missing||'')+'</span><br><span class="muted">'+(t.note||'')+'</span><br><span class="muted">Contrato: '+(t.contract||'no disponible')+'</span></p></div>').join('');
    return;
   }
-  throw new Error('count 0');
+  document.getElementById('status').innerHTML='CONECTADO - LIVE - 0 pasaron el filtro 6/10 - Fuente: '+d.source+'<br><span style="font-size:12px;color:#9ca3af">Debug: '+(d.debug||[]).join(' | ')+'</span>';return;
  }catch(e){
-  if(n<8){setTimeout(tryScan,5000)}else{document.getElementById('status').textContent='SIN CONEXION - Toca ACTIVAR ESCANEO.'}
+  if(n<12){setTimeout(tryScan,5000)}else{document.getElementById('status').textContent='SIN CONEXION - Toca ACTIVAR ESCANEO.'}
  }
 }
 scan();
@@ -164,26 +164,32 @@ async def scan():
     out = []
     debug = []
     try:
-        async with httpx.AsyncClient(timeout=12) as c:
+        async with httpx.AsyncClient(timeout=10) as c:
             r = await c.get('https://api.dexscreener.com/latest/dex/search?q=solana')
             data = r.json()
             pairs = data.get('pairs') or []
             debug.append(f'dex pairs={len(pairs)}')
-            for p in pairs[:15]:
+            seen=set()
+            for p in pairs[:30]:
                 if (p.get('chainId') or '') not in ('solana', 'bsc'):
                     continue
                 sc, ratio, verdict, missing, note, m1, m24, tx, vol, fdv, liq = score_pair(p)
                 if sc < 6:
                     continue
                 base = p.get('baseToken') or {}
+                addr = base.get('address') or ''
+                if addr in seen:
+                    continue
+                if addr:
+                    seen.add(addr)
                 out.append({'name': base.get('name') or 'N/D', 'symbol': base.get('symbol') or '', 'chain': p.get('chainId') or 'N/D', 'price': fmt(p.get('priceUsd') or 0), 'volume': fmt(vol), 'marketCap': fmt(fdv), 'ratio': round(ratio, 2), 'momentum1h': m1, 'momentum24h': m24, 'liquidity': fmt(liq), 'txns': tx, 'score': sc, 'verdict': verdict, 'missing': missing, 'note': note, 'contract': base.get('address') or 'no disponible', 'source_detail': 'DexScreener LIVE'})
             out.sort(key=lambda x: x['score'], reverse=True)
     except Exception as e:
         debug.append(f'dex error={str(e)[:100]}')
     if not out:
         try:
-            async with httpx.AsyncClient(timeout=12) as c:
-                r = await c.get('https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=volume_desc&per_page=20&page=1&sparkline=false')
+            async with httpx.AsyncClient(timeout=10) as c:
+                r = await c.get('https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=volume_desc&per_page=10&page=1&sparkline=false&price_change_percentage=1h,24h')
                 arr = r.json()
                 debug.append(f'coingecko={len(arr) if isinstance(arr, list) else 0}')
                 if isinstance(arr, list):
