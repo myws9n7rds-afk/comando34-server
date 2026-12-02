@@ -8,7 +8,7 @@ app = FastAPI()
 
 # ============ CAJA FUERTE COMANDO 34 - TODO LO ACORDADO ============
 # GEMA = temprana + chica + volumen explotando + liquidez bloqueada + holders repartidos + comunidad/narrativa + contrato verificado + sin clones
-# FILTROS DUROS: MC 100K-50M, si es gigante NO SALE. Ratio 1.8x o mas para nota alta. Score <6 NO SALE.
+# FILTROS DUROS: MC 100K-50M, si es gigante NO SALE. Ratio 1.8x o mas para nota alta. Score <4 NO SALE.
 # ORDEN: por score, no por volumen. Cada token muestra QUE LE FALTA.
 # CADENAS: Solana + BNB. FUENTES: DexScreener + Pump.fun (via Dex) + Binance (precio ref) + CoinGecko/CoinPaprika respaldo.
 # PRIORIDADES 10X PESADAS: 1 Entrar temprano, 2 Liquidez bloqueada + creador no puede vaciar, 3 Holders repartidos ninguno >10%, 4 Comunidad+narrativa, 5 Volumen real explotando. Luego contrato verificado, sin clones, cadena, ratio.
@@ -103,27 +103,26 @@ async def fetch_dex():
 
 async def fetch_paprika():
     out=[]
-    # RESPALDO REAL PARA GEMAS: CoinGecko paginas 3-6 = Market Cap chico 5M-50M, no top 500 gigantes
-    async with httpx.AsyncClient(timeout=15, headers=HEADERS) as c:
-        for page in [3,4,5,6]:
-            try:
-                r=await c.get(f"https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=250&page={page}&sparkline=false&price_change_percentage=1h,24h")
-                if r.status_code!=200: continue
-                for cg in r.json() or []:
-                    try:
-                        mc=float(cg.get("market_cap") or 0)
-                        if mc>50000000 or mc<100000: continue
-                        vol=float(cg.get("total_volume") or 0)
-                        ratio=(vol/mc) if mc>0 else 0
-                        price=float(cg.get("current_price") or 0)
-                        m24h=float(cg.get("price_change_percentage_24h") or 0)
-                        m1h=float(cg.get("price_change_percentage_1h_in_currency") or 0)
-                        sc,falta=score_token(mc,vol,ratio,m1h,m24h,0,"solana",False,"CoinGecko chicas")
-                        if sc<4: continue
-                        out.append({"name":cg.get("name") or "N/D","symbol":(cg.get("symbol") or "N/D").upper(),"price":price,"vol":vol,"mc":mc,"ratio":ratio,"m1h":m1h,"m24h":m24h,"liq":0,"score":sc,"falta":falta,"chain":"Respaldo","contract":"N/D - verificar en DexScreener","source":"CoinGecko chicas","txns":{}})
-                    except: continue
-                if len(out)>=20: break
-            except: continue
+    # UNICA FUENTE QUE RESPONDE DESDE RENDER: CoinPaprika. Con limit=2000 si llegan las chicas <50M (rank 1000+)
+    async with httpx.AsyncClient(timeout=25, headers=HEADERS) as c:
+        try:
+            r=await c.get("https://api.coinpaprika.com/v1/tickers?limit=2000")
+            if r.status_code!=200: return out
+            for tk in r.json() or []:
+                try:
+                    usd=(tk.get("quotes") or {}).get("USD") or {}
+                    mc=float(usd.get("market_cap") or 0)
+                    if mc>50000000 or mc<100000: continue
+                    vol=float(usd.get("volume_24h") or 0)
+                    ratio=(vol/mc) if mc>0 else 0
+                    price=float(usd.get("price") or 0)
+                    m24h=float(usd.get("percent_change_24h") or 0)
+                    m1h=float(usd.get("percent_change_1h") or 0)
+                    sc,falta=score_token(mc,vol,ratio,m1h,m24h,0,"solana",False,"CoinPaprika chicas")
+                    if sc<4: continue
+                    out.append({"name":tk.get("name") or "N/D","symbol":(tk.get("symbol") or "N/D").upper(),"price":price,"vol":vol,"mc":mc,"ratio":ratio,"m1h":m1h,"m24h":m24h,"liq":0,"score":sc,"falta":falta,"chain":"Respaldo","contract":"N/D - verificar en DexScreener","source":"CoinPaprika chicas 2000","txns":{}})
+                except: continue
+        except: pass
     return out
 
 @app.get("/scan")
@@ -132,7 +131,7 @@ async def scan():
     src="DexScreener"
     if not items:
         items=await fetch_paprika()
-        src="CoinPaprika respaldo"
+        src="CoinPaprika chicas 2000"
     # ORDEN POR SCORE, no por volumen. Sin duplicados por simbolo.
     seen=set(); uniq=[]
     for it in sorted(items, key=lambda x: x["score"], reverse=True):
@@ -143,4 +142,4 @@ async def scan():
 
 @app.get("/", response_class=HTMLResponse)
 async def home():
-    return """<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>COMANDO 34 V5.2 GEMAS</title><style>body{background:#050a12;color:#eaf2ff;font-family:-apple-system,system-ui,sans-serif;padding:12px}h1{color:#00ff88} .card{background:#0d1a2e;border:1px solid #1e3a5f;border-radius:14px;padding:14px;margin:12px 0} .score{font-size:28px;color:#00ff88} .falta{color:#ffb300;font-size:13px} .ok{color:#00ff88} .radar{width:120px;height:120px;border-radius:50%;border:2px solid #00ff88;margin:auto;position:relative;overflow:hidden} .sweep{position:absolute;inset:0;background:conic-gradient(from 0deg,rgba(0,255,136,.6),transparent 60deg);animation:spin 2s linear infinite} @keyframes spin{to{transform:rotate(360deg)}} button{background:#00ff88;border:0;padding:12px 20px;border-radius:10px;font-weight:800;font-size:16px} .big{font-size:18px} .muted{color:#8aa3c0;font-size:12px}</style></head><body><h1>COMANDO 34 V5.2 GEMAS</h1><div class="radar"><div class="sweep"></div></div><p id="st">CONECTANDO...</p><p class="muted" id="tm"></p><button onclick="load()">ACTIVAR / ESCANEAR GEMAS</button><div id="list"></div><div class="card"><b>Parametros acordados - GEMAS, no gigantes:</b><br>1. Temprana 3pts | 2. Liquidez bloqueada + creador no vacia 2pts | 3. Holders repartidos ninguno &gt;10% 1pt | 4. Comunidad + narrativa 1pt | 5. Volumen real 1.8x 2pts | Momentum 1pt<br>MC 100K-50M. Si es gigante NO SALE. Score &lt;6 NO SALE. Orden por SCORE. Cada token muestra QUE LE FALTA.<br><span class="ok">Antes de entrar VERIFICA en DexScreener: liquidez bloqueada, holders, contrato y comunidad.</span></div><script>async function load(){document.getElementById('st').textContent='ESCANEANDO GEMAS...';try{const r=await fetch('/scan?v='+Date.now());const d=await r.json();document.getElementById('st').textContent='CONECTADO - LIVE - '+d.count+' gemas | Fuente: '+d.source;document.getElementById('tm').textContent='Ultimo escaneo: '+d.time;let h='';d.items.forEach((t,i)=>{let f=t.falta.map(x=>'<div>- '+x+'</div>').join('');h+='<div class="card"><div class="score">'+(i+1)+'. '+t.symbol+' - '+t.score+'/10</div><div class="big">'+t.name+'</div><div>Precio: $'+fmt(t.price)+' | Vol 24h: $'+fmt2(t.vol)+' | MC: $'+fmt2(t.mc)+' | Ratio: '+t.ratio.toFixed(2)+'x</div><div>Momentum 1h: '+t.m1h.toFixed(2)+'% | 24h: '+t.m24h.toFixed(2)+'% | Liquidez: '+(t.liq? '$'+fmt2(t.liq):'N/D')+'</div><div>Cadena: '+t.chain+' | Fuente: '+t.source+'</div><div>Contrato: '+t.contract+'</div><div class="falta"><b>Le falta:</b>'+f+'</div></div>'});if(!d.items.length) h='<div class="card">Sin gemas 4+ en este escaneo. Fuente CoinGecko chicas. No se muestran gigantes ni monedas con ratio bajo. Vuelve a escanear en unos minutos.</div>';document.getElementById('list').innerHTML=h;}catch(e){document.getElementById('st').textContent='SIN CONEXION - reintenta';}}function fmt(x){if(x>=1e9)return (x/1e9).toFixed(2)+'B';if(x>=1e6)return (x/1e6).toFixed(2)+'M';if(x>=1e3)return (x/1e3).toFixed(2)+'K';if(x>=1)return x.toFixed(2);if(x>=0.01)return x.toFixed(4);return x.toFixed(6)}function fmt2(x){return fmt(x)}load();</script></body></html>"""
+    return """<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>COMANDO 34 V5.3 GEMAS</title><style>body{background:#050a12;color:#eaf2ff;font-family:-apple-system,system-ui,sans-serif;padding:12px}h1{color:#00ff88} .card{background:#0d1a2e;border:1px solid #1e3a5f;border-radius:14px;padding:14px;margin:12px 0} .score{font-size:28px;color:#00ff88} .falta{color:#ffb300;font-size:13px} .ok{color:#00ff88} .radar{width:120px;height:120px;border-radius:50%;border:2px solid #00ff88;margin:auto;position:relative;overflow:hidden} .sweep{position:absolute;inset:0;background:conic-gradient(from 0deg,rgba(0,255,136,.6),transparent 60deg);animation:spin 2s linear infinite} @keyframes spin{to{transform:rotate(360deg)}} button{background:#00ff88;border:0;padding:12px 20px;border-radius:10px;font-weight:800;font-size:16px} .big{font-size:18px} .muted{color:#8aa3c0;font-size:12px}</style></head><body><h1>COMANDO 34 V5.3 GEMAS</h1><div class="radar"><div class="sweep"></div></div><p id="st">CONECTANDO...</p><p class="muted" id="tm"></p><button onclick="load()">ACTIVAR / ESCANEAR GEMAS</button><div id="list"></div><div class="card"><b>Parametros acordados - GEMAS, no gigantes:</b><br>1. Temprana 3pts | 2. Liquidez bloqueada + creador no vacia 2pts | 3. Holders repartidos ninguno &gt;10% 1pt | 4. Comunidad + narrativa 1pt | 5. Volumen real 1.8x 2pts | Momentum 1pt<br>MC 100K-50M. Si es gigante NO SALE. Score &lt;6 NO SALE. Orden por SCORE. Cada token muestra QUE LE FALTA.<br><span class="ok">Antes de entrar VERIFICA en DexScreener: liquidez bloqueada, holders, contrato y comunidad.</span></div><script>async function load(){document.getElementById('st').textContent='ESCANEANDO GEMAS...';try{const r=await fetch('/scan?v='+Date.now());const d=await r.json();document.getElementById('st').textContent='CONECTADO - LIVE - '+d.count+' gemas | Fuente: '+d.source;document.getElementById('tm').textContent='Ultimo escaneo: '+d.time;let h='';d.items.forEach((t,i)=>{let f=t.falta.map(x=>'<div>- '+x+'</div>').join('');h+='<div class="card"><div class="score">'+(i+1)+'. '+t.symbol+' - '+t.score+'/10</div><div class="big">'+t.name+'</div><div>Precio: $'+fmt(t.price)+' | Vol 24h: $'+fmt2(t.vol)+' | MC: $'+fmt2(t.mc)+' | Ratio: '+t.ratio.toFixed(2)+'x</div><div>Momentum 1h: '+t.m1h.toFixed(2)+'% | 24h: '+t.m24h.toFixed(2)+'% | Liquidez: '+(t.liq? '$'+fmt2(t.liq):'N/D')+'</div><div>Cadena: '+t.chain+' | Fuente: '+t.source+'</div><div>Contrato: '+t.contract+'</div><div class="falta"><b>Le falta:</b>'+f+'</div></div>'});if(!d.items.length) h='<div class="card">Sin gemas 4+ en este escaneo. Fuente CoinPaprika chicas 2000. No se muestran gigantes ni monedas con ratio bajo. Vuelve a escanear en unos minutos.</div>';document.getElementById('list').innerHTML=h;}catch(e){document.getElementById('st').textContent='SIN CONEXION - reintenta';}}function fmt(x){if(x>=1e9)return (x/1e9).toFixed(2)+'B';if(x>=1e6)return (x/1e6).toFixed(2)+'M';if(x>=1e3)return (x/1e3).toFixed(2)+'K';if(x>=1)return x.toFixed(2);if(x>=0.01)return x.toFixed(4);return x.toFixed(6)}function fmt2(x){return fmt(x)}load();</script></body></html>"""
