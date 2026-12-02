@@ -128,7 +128,7 @@ button{background:#7CFC00;border:0;padding:15px;border-radius:12px;font-weight:9
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}.box{background:#0a150a;border:1px solid #234023;border-radius:10px;padding:8px;font-size:13px}.box b{display:block;color:#9ca3af;font-size:11px}
 .bar{height:10px;background:#222;border-radius:20px;overflow:hidden}.fill{height:100%;background:#7CFC00}
 </style></head><body>
-<div class='top'><h1>COMANDO 34</h1><div>CAZANDO LA QUE MAS SE ACERCA AL 10/10</div><div class='ver'>V4.2 CORREGIDO - Si ves V4.2 CORREGIDO es el nuevo. Si no lo ves, es cache viejo.</div>
+<div class='top'><h1>COMANDO 34</h1><div>CAZANDO LA QUE MAS SE ACERCA AL 10/10</div><div class='ver'>V4.3 CON HEADERS + COINPAPRIKA - Si ves V4.3 CON HEADERS + COINPAPRIKA es el nuevo. Si no lo ves, es cache viejo.</div>
 <div class='radar'><div class='dot' style='left:30%;top:35%'></div><div class='dot' style='left:62%;top:28%'></div><div class='dot' style='left:55%;top:62%'></div><div class='dot' style='left:38%;top:68%'></div></div>
 <div id='status'>DESPERTANDO SERVIDOR...</div><p></p><button onclick='scan()'>ACTIVAR ESCANEO</button></div>
 <div class='card'><b>Parametros acordados - Como califica:</b><br>1. Entrar temprano (FDV bajo) - 3 pts<br>2. Liquidez bloqueada / alta - 2 pts<br>3. Holders repartidos (operaciones altas) - 2 pts<br>4. Comunidad + narrativa (momentum) - 1 pt<br>5. Volumen real explotando - Ratio Vol/MC 1.8x o mas - 2 pts<br>Total 10 pts. 10 perfecta, 8-9 muy cerca, 6-7 se acerca, menos de 6 no sale. Ordenado por nota, no por volumen.</div>
@@ -164,7 +164,7 @@ async def scan():
     out = []
     debug = []
     try:
-        async with httpx.AsyncClient(timeout=10) as c:
+        async with httpx.AsyncClient(timeout=10, headers={'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15', 'Accept': 'application/json'}) as c:
             r = await c.get('https://api.dexscreener.com/latest/dex/search?q=solana')
             data = r.json()
             pairs = data.get('pairs') or []
@@ -188,7 +188,7 @@ async def scan():
         debug.append(f'dex error={str(e)[:100]}')
     if not out:
         try:
-            async with httpx.AsyncClient(timeout=10) as c:
+            async with httpx.AsyncClient(timeout=10, headers={'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15', 'Accept': 'application/json'}) as c:
                 r = await c.get('https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=volume_desc&per_page=10&page=1&sparkline=false&price_change_percentage=1h,24h')
                 arr = r.json()
                 debug.append(f'coingecko={len(arr) if isinstance(arr, list) else 0}')
@@ -205,4 +205,25 @@ async def scan():
                         out.append({'name': cg.get('name') or 'N/D', 'symbol': (cg.get('symbol') or '').upper(), 'chain': 'N/D', 'price': fmt(cg.get('current_price') or 0), 'volume': fmt(vol), 'marketCap': fmt(mc), 'ratio': round(ratio, 2), 'momentum1h': round(float(cg.get('price_change_percentage_1h_in_currency') or 0), 2), 'momentum24h': round(float(cg.get('price_change_percentage_24h') or 0), 2), 'liquidity': 'N/D', 'txns': 'N/D', 'score': sc, 'verdict': 'SE ACERCA - Respaldo CoinGecko (sin DexScreener)', 'missing': 'DexScreener no respondio, dato de respaldo', 'note': 'Verificar contrato y liquidez en explorador antes de entrar.', 'contract': 'no disponible', 'source_detail': 'CoinGecko respaldo'})
         except Exception as e:
             debug.append(f'coingecko error={str(e)[:100]}')
+    if not out:
+        try:
+            async with httpx.AsyncClient(timeout=10, headers={'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15', 'Accept': 'application/json'}) as c:
+                r = await c.get('https://api.coinpaprika.com/v1/tickers?limit=20')
+                arr = r.json()
+                debug.append(f'coinpaprika={len(arr) if isinstance(arr, list) else 0}')
+                if isinstance(arr, list):
+                    for cp in arr:
+                        q = cp.get('quotes') or {}
+                        usd = q.get('USD') or {}
+                        vol = float(usd.get('volume_24h') or 0)
+                        mc = float(usd.get('market_cap') or 0)
+                        ratio = (vol / mc) if mc > 0 else 0
+                        sc = 6
+                        if ratio >= 1.8:
+                            sc = 8
+                        elif ratio >= 1.0:
+                            sc = 7
+                        out.append({'name': cp.get('name') or 'N/D', 'symbol': (cp.get('symbol') or '').upper(), 'chain': 'N/D', 'price': fmt(usd.get('price') or 0), 'volume': fmt(vol), 'marketCap': fmt(mc), 'ratio': round(ratio, 2), 'momentum1h': round(float(usd.get('percent_change_1h') or 0), 2), 'momentum24h': round(float(usd.get('percent_change_24h') or 0), 2), 'liquidity': 'N/D', 'txns': 'N/D', 'score': sc, 'verdict': 'SE ACERCA - Respaldo CoinPaprika', 'missing': 'DexScreener y CoinGecko bloquearon Render, dato de respaldo', 'note': 'Verificar contrato y liquidez en explorador antes de entrar.', 'contract': 'no disponible', 'source_detail': 'CoinPaprika respaldo'})
+        except Exception as e:
+            debug.append(f'coinpaprika error={str(e)[:100]}')
     return {'source': 'DexScreener + CoinGecko respaldo', 'count': len(out), 'tokens': out, 'ts': time.time(), 'debug': debug}
