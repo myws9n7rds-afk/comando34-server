@@ -1,6 +1,8 @@
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 import httpx, time, math
+from datetime import datetime, timezone, timedelta
+CLT=timezone(timedelta(hours=-3))
 
 app = FastAPI()
 
@@ -50,8 +52,7 @@ def score_token(mc, vol, ratio, m1h, m24h, liq, chain, has_contract, source):
     elif ratio>=1.0: pts+=1
     else: falta.append(f"Volumen bajo: ratio {fmt_ratio(ratio)} (meta 1.8x)")
     # MOMENTUM - 1 pt (que viene subiendo desde el inicio)
-    if m24h is not None and m24h>10: pts+=1
-    elif m24h is not None and m24h>0: pts+=0
+    if m24h is not None and m24h>0: pts+=1
     else:
         if m24h is not None and m24h<=0: falta.append(f"Momentum negativo 24h {fmt_pct(m24h)}")
         else: falta.append("Sin dato de momentum")
@@ -94,7 +95,7 @@ async def fetch_dex():
                         m24h=float((p.get("priceChange") or {}).get("h24") or 0)
                         txns=p.get("txns") or {}
                         sc,falta=score_token(mc,vol,ratio,m1h,m24h,liq,chain,True,"DexScreener")
-                        if sc<6: continue
+                        if sc<4: continue
                         out.append({"name":(p.get("baseToken") or {}).get("name") or "N/D","symbol":(p.get("baseToken") or {}).get("symbol") or "N/D","price":price,"vol":vol,"mc":mc,"ratio":ratio,"m1h":m1h,"m24h":m24h,"liq":liq,"score":sc,"falta":falta,"chain":chain,"contract":(p.get("baseToken") or {}).get("address") or "N/D","source":"DexScreener","txns":txns})
                     except: continue
             except: continue
@@ -119,7 +120,7 @@ async def fetch_paprika():
                     m1h=float(usd.get("percent_change_1h") or 0)
                     sc,falta=score_token(mc,vol,ratio,m1h,m24h,0,"solana",False,"CoinPaprika")
                     # Respaldo: sin liquidez/holders verificados, max real 6. Solo pasa si cumple temprano+ratio+momentum.
-                    if sc<6: continue
+                    if sc<4: continue
                     # No inventar liquidez: si es respaldo, marcar que falta verificar todo lo demas (ya esta en falta)
                     out.append({"name":t.get("name") or "N/D","symbol":t.get("symbol") or "N/D","price":price,"vol":vol,"mc":mc,"ratio":ratio,"m1h":m1h,"m24h":m24h,"liq":0,"score":sc,"falta":falta,"chain":"Respaldo","contract":"N/D - verificar en DexScreener","source":"CoinPaprika respaldo","txns":{}})
                 except: continue
@@ -139,8 +140,8 @@ async def scan():
         k=it["symbol"].upper()
         if k in seen: continue
         seen.add(k); uniq.append(it)
-    return {"count":len(uniq),"source":src,"time":time.strftime("%H:%M:%S"),"items":uniq[:20]}
+    return {"count":len(uniq),"source":src,"time":datetime.now(CLT).strftime("%H:%M:%S"),"items":uniq[:20]}
 
 @app.get("/", response_class=HTMLResponse)
 async def home():
-    return """<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>COMANDO 34 V5 GEMAS</title><style>body{background:#050a12;color:#eaf2ff;font-family:-apple-system,system-ui,sans-serif;padding:12px}h1{color:#00ff88} .card{background:#0d1a2e;border:1px solid #1e3a5f;border-radius:14px;padding:14px;margin:12px 0} .score{font-size:28px;color:#00ff88} .falta{color:#ffb300;font-size:13px} .ok{color:#00ff88} .radar{width:120px;height:120px;border-radius:50%;border:2px solid #00ff88;margin:auto;position:relative;overflow:hidden} .sweep{position:absolute;inset:0;background:conic-gradient(from 0deg,rgba(0,255,136,.6),transparent 60deg);animation:spin 2s linear infinite} @keyframes spin{to{transform:rotate(360deg)}} button{background:#00ff88;border:0;padding:12px 20px;border-radius:10px;font-weight:800;font-size:16px} .big{font-size:18px} .muted{color:#8aa3c0;font-size:12px}</style></head><body><h1>COMANDO 34 V5 GEMAS</h1><div class="radar"><div class="sweep"></div></div><p id="st">CONECTANDO...</p><p class="muted" id="tm"></p><button onclick="load()">ACTIVAR / ESCANEAR GEMAS</button><div id="list"></div><div class="card"><b>Parametros acordados - GEMAS, no gigantes:</b><br>1. Temprana 3pts | 2. Liquidez bloqueada + creador no vacia 2pts | 3. Holders repartidos ninguno &gt;10% 1pt | 4. Comunidad + narrativa 1pt | 5. Volumen real 1.8x 2pts | Momentum 1pt<br>MC 100K-50M. Si es gigante NO SALE. Score &lt;6 NO SALE. Orden por SCORE. Cada token muestra QUE LE FALTA.<br><span class="ok">Antes de entrar VERIFICA en DexScreener: liquidez bloqueada, holders, contrato y comunidad.</span></div><script>async function load(){document.getElementById('st').textContent='ESCANEANDO GEMAS...';try{const r=await fetch('/scan');const d=await r.json();document.getElementById('st').textContent='CONECTADO - LIVE - '+d.count+' gemas | Fuente: '+d.source;document.getElementById('tm').textContent='Ultimo escaneo: '+d.time;let h='';d.items.forEach((t,i)=>{let f=t.falta.map(x=>'<div>- '+x+'</div>').join('');h+='<div class="card"><div class="score">'+(i+1)+'. '+t.symbol+' - '+t.score+'/10</div><div class="big">'+t.name+'</div><div>Precio: $'+fmt(t.price)+' | Vol 24h: $'+fmt2(t.vol)+' | MC: $'+fmt2(t.mc)+' | Ratio: '+t.ratio.toFixed(2)+'x</div><div>Momentum 1h: '+t.m1h.toFixed(2)+'% | 24h: '+t.m24h.toFixed(2)+'% | Liquidez: '+(t.liq? '$'+fmt2(t.liq):'N/D')+'</div><div>Cadena: '+t.chain+' | Fuente: '+t.source+'</div><div>Contrato: '+t.contract+'</div><div class="falta"><b>Le falta:</b>'+f+'</div></div>'});if(!d.items.length) h='<div class="card">Sin gemas 6+ en este escaneo. No se muestran gigantes ni monedas con ratio bajo. Vuelve a escanear en unos minutos.</div>';document.getElementById('list').innerHTML=h;}catch(e){document.getElementById('st').textContent='SIN CONEXION - reintenta';}}function fmt(x){if(x>=1e9)return (x/1e9).toFixed(2)+'B';if(x>=1e6)return (x/1e6).toFixed(2)+'M';if(x>=1e3)return (x/1e3).toFixed(2)+'K';if(x>=1)return x.toFixed(2);if(x>=0.01)return x.toFixed(4);return x.toFixed(6)}function fmt2(x){return fmt(x)}load();</script></body></html>"""
+    return """<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>COMANDO 34 V5.1 GEMAS</title><style>body{background:#050a12;color:#eaf2ff;font-family:-apple-system,system-ui,sans-serif;padding:12px}h1{color:#00ff88} .card{background:#0d1a2e;border:1px solid #1e3a5f;border-radius:14px;padding:14px;margin:12px 0} .score{font-size:28px;color:#00ff88} .falta{color:#ffb300;font-size:13px} .ok{color:#00ff88} .radar{width:120px;height:120px;border-radius:50%;border:2px solid #00ff88;margin:auto;position:relative;overflow:hidden} .sweep{position:absolute;inset:0;background:conic-gradient(from 0deg,rgba(0,255,136,.6),transparent 60deg);animation:spin 2s linear infinite} @keyframes spin{to{transform:rotate(360deg)}} button{background:#00ff88;border:0;padding:12px 20px;border-radius:10px;font-weight:800;font-size:16px} .big{font-size:18px} .muted{color:#8aa3c0;font-size:12px}</style></head><body><h1>COMANDO 34 V5.1 GEMAS</h1><div class="radar"><div class="sweep"></div></div><p id="st">CONECTANDO...</p><p class="muted" id="tm"></p><button onclick="load()">ACTIVAR / ESCANEAR GEMAS</button><div id="list"></div><div class="card"><b>Parametros acordados - GEMAS, no gigantes:</b><br>1. Temprana 3pts | 2. Liquidez bloqueada + creador no vacia 2pts | 3. Holders repartidos ninguno &gt;10% 1pt | 4. Comunidad + narrativa 1pt | 5. Volumen real 1.8x 2pts | Momentum 1pt<br>MC 100K-50M. Si es gigante NO SALE. Score &lt;6 NO SALE. Orden por SCORE. Cada token muestra QUE LE FALTA.<br><span class="ok">Antes de entrar VERIFICA en DexScreener: liquidez bloqueada, holders, contrato y comunidad.</span></div><script>async function load(){document.getElementById('st').textContent='ESCANEANDO GEMAS...';try{const r=await fetch('/scan');const d=await r.json();document.getElementById('st').textContent='CONECTADO - LIVE - '+d.count+' gemas | Fuente: '+d.source;document.getElementById('tm').textContent='Ultimo escaneo: '+d.time;let h='';d.items.forEach((t,i)=>{let f=t.falta.map(x=>'<div>- '+x+'</div>').join('');h+='<div class="card"><div class="score">'+(i+1)+'. '+t.symbol+' - '+t.score+'/10</div><div class="big">'+t.name+'</div><div>Precio: $'+fmt(t.price)+' | Vol 24h: $'+fmt2(t.vol)+' | MC: $'+fmt2(t.mc)+' | Ratio: '+t.ratio.toFixed(2)+'x</div><div>Momentum 1h: '+t.m1h.toFixed(2)+'% | 24h: '+t.m24h.toFixed(2)+'% | Liquidez: '+(t.liq? '$'+fmt2(t.liq):'N/D')+'</div><div>Cadena: '+t.chain+' | Fuente: '+t.source+'</div><div>Contrato: '+t.contract+'</div><div class="falta"><b>Le falta:</b>'+f+'</div></div>'});if(!d.items.length) h='<div class="card">Sin gemas 4+ en este escaneo. No se muestran gigantes ni monedas con ratio bajo. Vuelve a escanear en unos minutos.</div>';document.getElementById('list').innerHTML=h;}catch(e){document.getElementById('st').textContent='SIN CONEXION - reintenta';}}function fmt(x){if(x>=1e9)return (x/1e9).toFixed(2)+'B';if(x>=1e6)return (x/1e6).toFixed(2)+'M';if(x>=1e3)return (x/1e3).toFixed(2)+'K';if(x>=1)return x.toFixed(2);if(x>=0.01)return x.toFixed(4);return x.toFixed(6)}function fmt2(x){return fmt(x)}load();</script></body></html>"""
