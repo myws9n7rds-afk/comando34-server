@@ -3,7 +3,8 @@ from fastapi.middleware.cors import CORSMiddleware
 import httpx, time
 
 app = FastAPI()
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+# PERMISO PARA QUE LA HERRAMIENTA PUEDA LLAMAR AL SERVIDOR DESDE CUALQUIER SITIO
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"], allow_credentials=False)
 
 @app.get("/")
 def root():
@@ -11,45 +12,32 @@ def root():
 
 @app.get("/scan")
 async def scan():
-    out = []
-    debug = ""
+    debug = []
+    # Intento 1: CoinGecko - top por volumen
     try:
         async with httpx.AsyncClient(timeout=20) as c:
-            # Intento 1: CoinGecko
-            try:
-                r = await c.get("https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=volume_desc&per_page=50&page=1&sparkline=false", headers={"User-Agent": "Mozilla/5.0"})
-                data = r.json()
-                debug = f"gecko type={type(data).__name__} status={r.status_code}"
-                if isinstance(data, list):
-                    for t in data:
-                        try:
-                            vol = float(t.get("total_volume") or 0)
-                            mc = float(t.get("market_cap") or 0)
-                            if vol > 5000000:
-                                out.append({"symbol": str(t.get("symbol","")).upper() + "/USDT", "name": t.get("name"), "price": str(t.get("current_price")), "volume24h": vol, "marketCap": mc, "change24h": str(t.get("price_change_percentage_24h"))})
-                        except:
-                            pass
-            except Exception as e:
-                debug = f"gecko error {e}"
-            # Intento 2: si CoinGecko viene vacio, usar CoinPaprika
-            if not out:
-                try:
-                    r2 = await c.get("https://api.coinpaprika.com/v1/tickers?limit=50", headers={"User-Agent": "Mozilla/5.0"})
-                    data2 = r2.json()
-                    debug += f" | paprika type={type(data2).__name__} status={r2.status_code}"
-                    if isinstance(data2, list):
-                        for t in data2:
-                            try:
-                                q = t.get("quotes", {}).get("USD", {})
-                                vol = float(q.get("volume_24h") or 0)
-                                mc = float(q.get("market_cap") or 0)
-                                if vol > 5000000:
-                                    out.append({"symbol": str(t.get("symbol","")).upper() + "/USDT", "name": t.get("name"), "price": str(q.get("price")), "volume24h": vol, "marketCap": mc, "change24h": str(q.get("percent_change_24h"))})
-                            except:
-                                pass
-                except Exception as e:
-                    debug += f" paprika error {e}"
-            out = sorted(out, key=lambda x: x["volume24h"], reverse=True)[:20]
-            return {"source": "multi-public", "count": len(out), "tokens": out, "debug": debug, "ts": time.time()}
+            r = await c.get("https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=volume_desc&per_page=20&page=1&sparkline=false", headers={"User-Agent": "Mozilla/5.0"})
+            debug.append(f"coingecko status={r.status_code}")
+            data = r.json()
+            if isinstance(data, list) and len(data) > 0:
+                out = []
+                for t in data:
+                    out.append({"symbol": (t.get("symbol") or "").upper() + "/USDT", "name": t.get("name"), "price": str(t.get("current_price")), "volume24h": float(t.get("total_volume") or 0), "marketCap": float(t.get("market_cap") or 0), "change24h": str(t.get("price_change_percentage_24h"))})
+                return {"source": "multi-public", "count": len(out), "tokens": out, "ts": time.time(), "debug": debug}
     except Exception as e:
-        return {"source": "multi-public", "error": str(e), "tokens": []}
+        debug.append(f"coingecko error={str(e)[:120]}")
+    # Intento 2: CoinPaprika - respaldo
+    try:
+        async with httpx.AsyncClient(timeout=20) as c:
+            r = await c.get("https://api.coinpaprika.com/v1/tickers?quotes=USD")
+            debug.append(f"coinpaprika status={r.status_code}")
+            data = r.json()
+            out = []
+            for t in data[:100]:
+                q = t.get("quotes", {}).get("USD", {})
+                out.append({"symbol": (t.get("symbol") or "").upper() + "/USDT", "name": t.get("name"), "price": str(q.get("price")), "volume24h": float(q.get("volume_24h") or 0), "marketCap": float(q.get("market_cap") or 0), "change24h": str(q.get("percent_change_24h"))})
+            out = sorted(out, key=lambda x: x["volume24h"], reverse=True)[:20]
+            return {"source": "multi-public", "count": len(out), "tokens": out, "ts": time.time(), "debug": debug}
+    except Exception as e:
+        debug.append(f"coinpaprika error={str(e)[:120]}")
+    return {"source": "multi-public", "count": 0, "tokens": [], "ts": time.time(), "debug": debug, "error": "ambas fuentes fallaron"}
