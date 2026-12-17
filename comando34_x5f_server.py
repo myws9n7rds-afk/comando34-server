@@ -1,145 +1,134 @@
-from fastapi import FastAPI
-from fastapi.responses import HTMLResponse
-import httpx, time, math
-from datetime import datetime, timezone, timedelta
-CLT=timezone(timedelta(hours=-3))
+import os, json, time, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from concurrent.futures import ThreadPoolExecutor
 
-app = FastAPI()
+VERSION="COMANDO 34 V5.4 GEMAS"
+EXCLUDE_SYMBOLS={"BNB","SOL","ETH","BTC","WBNB","WSOL","WETH","USDC","USDT","DAI"}
+EXCLUDE_WORDS=("portal","wrapped","bridged","bridge","wormhole")
+cache={"t":0,"data":[]}
+MEMORY=[]  # memoria en RAM: alerta, precio/MC entrada, MC maximo visto, resultado
+SEEN={}
 
-# ============ CAJA FUERTE COMANDO 34 - TODO LO ACORDADO ============
-# GEMA = temprana + chica + volumen explotando + liquidez bloqueada + holders repartidos + comunidad/narrativa + contrato verificado + sin clones
-# FILTROS DUROS: MC 100K-50M, si es gigante NO SALE. Ratio 1.8x o mas para nota alta. Score <4 NO SALE.
-# ORDEN: por score, no por volumen. Cada token muestra QUE LE FALTA.
-# CADENAS: Solana + BNB. FUENTES: DexScreener + Pump.fun (via Dex) + Binance (precio ref) + CoinGecko/CoinPaprika respaldo.
-# PRIORIDADES 10X PESADAS: 1 Entrar temprano, 2 Liquidez bloqueada + creador no puede vaciar, 3 Holders repartidos ninguno >10%, 4 Comunidad+narrativa, 5 Volumen real explotando. Luego contrato verificado, sin clones, cadena, ratio.
-# DISPLAY: numeros bonitos $0.99, 0.01%, 39.04B, no $0.9990500950409489. Contrato visible. Ultima hora de escaneo. Radar barriendo con puntos corriendo.
-# ================================================================
+def get_json(url):
+    req=urllib.request.Request(url,headers={"User-Agent":"COMANDO34/5.4","Accept":"application/json"})
+    with urllib.request.urlopen(req,timeout=12) as r:
+        return json.loads(r.read().decode("utf-8","ignore"))
 
-HEADERS = {"User-Agent":"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1","Accept":"application/json","Accept-Language":"es-ES,es;q=0.9,en;q=0.8"}
-
-def fmt(x):
-    try: x=float(x)
-    except: return "N/D"
-    if x==0: return "$0"
-    if x>=1e9: return f"${x/1e9:.2f}B"
-    if x>=1e6: return f"${x/1e6:.2f}M"
-    if x>=1e3: return f"${x/1e3:.2f}K"
-    if x>=1: return f"${x:.2f}"
-    if x>=0.01: return f"${x:.4f}"
-    if x>=0.0001: return f"${x:.6f}"
-    return f"${x:.8f}"
-def fmt_pct(x):
-    try: return f"{float(x):+.2f}%"
-    except: return "N/D"
-def fmt_ratio(x):
-    try: return f"{float(x):.2f}x"
-    except: return "N/D"
-def short_contract(c):
-    if not c: return "N/D"
-    c=str(c)
-    return c[:6]+"..."+c[-4:] if len(c)>12 else c
-
-def score_token(mc, vol, ratio, m1h, m24h, liq, chain, has_contract, source):
-    # 10 PUNTOS PONDERADOS POR PRIORIDADES 10X
-    pts=0; falta=[]
-    # 1. TEMPRANO - 3 pts (lo mas importante)
-    if mc < 2000000: pts+=3
-    elif mc < 10000000: pts+=2
-    elif mc < 50000000: pts+=1
-    else: falta.append("Market Cap gigante, ya no es temprana")
-    # 5. VOLUMEN REAL - 2 pts
-    if ratio>=1.8: pts+=2
-    elif ratio>=1.0: pts+=1
-    else: falta.append(f"Volumen bajo: ratio {fmt_ratio(ratio)} (meta 1.8x)")
-    # MOMENTUM - 1 pt (que viene subiendo desde el inicio)
-    if m24h is not None and m24h>0: pts+=1
-    else:
-        if m24h is not None and m24h<=0: falta.append(f"Momentum negativo 24h {fmt_pct(m24h)}")
-        else: falta.append("Sin dato de momentum")
-    if m1h is not None and m1h<=0: falta.append(f"Momentum 1h negativo {fmt_pct(m1h)}")
-    # 2. LIQUIDEZ BLOQUEADA - 2 pts (si no hay dato, NO SE INVENTA, queda en falta)
-    if liq and liq>100000:
-        pts+=1
-    else:
-        falta.append("Liquidez no verificada / sin dato")
-    falta.append("Liquidez bloqueada / quemada: VERIFICAR en DexScreener antes de entrar")
-    # 3. HOLDERS - 1 pt
-    falta.append("Holders repartidos (ninguno >10%): VERIFICAR antes de entrar")
-    # 4. COMUNIDAD / NARRATIVA - 1 pt
-    falta.append("Comunidad + narrativa: VERIFICAR en X / Telegram")
-    # CONTRATO / CLONES
-    if not has_contract: falta.append("Contrato no verificado en esta fuente")
-    if chain not in ("solana","bsc"): falta.append(f"Cadena {chain} fuera de Solana/BNB")
-    return pts, falta
-
-async def fetch_dex():
+def pump_early():
+    """Fuente temprana: recien nacidas en Pump.fun (trinchera), no vitrina."""
     out=[]
-    async with httpx.AsyncClient(timeout=12, headers=HEADERS, follow_redirects=True) as c:
-        # DexScreener: pares nuevos / trending - Solana + BNB
-        for url in ["https://api.dexscreener.com/latest/dex/search?q=SOL","https://api.dexscreener.com/latest/dex/search?q=BNB"]:
-            try:
-                r=await c.get(url)
-                if r.status_code!=200: continue
-                pairs=r.json().get("pairs") or []
-                for p in pairs:
-                    try:
-                        chain=(p.get("chainId") or "").lower()
-                        if chain not in ("solana","bsc"): continue
-                        mc=float(p.get("fdv") or p.get("marketCap") or 0)
-                        if mc>50000000 or mc<100000: continue
-                        vol=float((p.get("volume") or {}).get("h24") or 0)
-                        liq=float((p.get("liquidity") or {}).get("usd") or 0)
-                        ratio=(vol/mc) if mc>0 else 0
-                        price=float(p.get("priceUsd") or 0)
-                        m1h=float((p.get("priceChange") or {}).get("h1") or 0)
-                        m24h=float((p.get("priceChange") or {}).get("h24") or 0)
-                        txns=p.get("txns") or {}
-                        sc,falta=score_token(mc,vol,ratio,m1h,m24h,liq,chain,True,"DexScreener")
-                        if sc<4: continue
-                        out.append({"name":(p.get("baseToken") or {}).get("name") or "N/D","symbol":(p.get("baseToken") or {}).get("symbol") or "N/D","price":price,"vol":vol,"mc":mc,"ratio":ratio,"m1h":m1h,"m24h":m24h,"liq":liq,"score":sc,"falta":falta,"chain":chain,"contract":(p.get("baseToken") or {}).get("address") or "N/D","source":"DexScreener","txns":txns})
-                    except: continue
-            except: continue
-    return out
-
-async def fetch_paprika():
-    out=[]
-    # UNICA FUENTE QUE RESPONDE DESDE RENDER: CoinPaprika. Con limit=2000 si llegan las chicas <50M (rank 1000+)
-    async with httpx.AsyncClient(timeout=25, headers=HEADERS) as c:
+    urls=[
+      "https://frontend-api-v3.pump.fun/coins?offset=0&limit=50&sort=created_timestamp&order=DESC&includeNsfw=false",
+      "https://frontend-api.pump.fun/coins?offset=0&limit=50&sort=created_timestamp&order=DESC&includeNsfw=false"]
+    for url in urls:
         try:
-            r=await c.get("https://api.coinpaprika.com/v1/tickers?limit=2000")
-            if r.status_code!=200: return out
-            for tk in r.json() or []:
-                try:
-                    usd=(tk.get("quotes") or {}).get("USD") or {}
-                    mc=float(usd.get("market_cap") or 0)
-                    if mc>50000000 or mc<100000: continue
-                    vol=float(usd.get("volume_24h") or 0)
-                    ratio=(vol/mc) if mc>0 else 0
-                    price=float(usd.get("price") or 0)
-                    m24h=float(usd.get("percent_change_24h") or 0)
-                    m1h=float(usd.get("percent_change_1h") or 0)
-                    sc,falta=score_token(mc,vol,ratio,m1h,m24h,0,"solana",False,"CoinPaprika chicas")
-                    if sc<4: continue
-                    out.append({"name":tk.get("name") or "N/D","symbol":(tk.get("symbol") or "N/D").upper(),"price":price,"vol":vol,"mc":mc,"ratio":ratio,"m1h":m1h,"m24h":m24h,"liq":0,"score":sc,"falta":falta,"chain":"Respaldo","contract":"N/D - verificar en DexScreener","source":"CoinPaprika chicas 2000","txns":{}})
-                except: continue
-        except: pass
+            for c in get_json(url) or []:
+                mint=c.get("mint")
+                if mint: out.append(("solana",mint))
+            if out: break
+        except Exception: continue
     return out
 
-@app.get("/scan")
-async def scan():
-    items=await fetch_dex()
-    src="DexScreener"
-    if not items:
-        items=await fetch_paprika()
-        src="CoinPaprika chicas 2000"
-    # ORDEN POR SCORE, no por volumen. Sin duplicados por simbolo.
-    seen=set(); uniq=[]
-    for it in sorted(items, key=lambda x: x["score"], reverse=True):
-        k=it["symbol"].upper()
-        if k in seen: continue
-        seen.add(k); uniq.append(it)
-    return {"count":len(uniq),"source":src,"time":datetime.now(CLT).strftime("%H:%M:%S"),"items":uniq[:20]}
+def candidates():
+    out={}
+    for chain,addr in pump_early(): out[(chain,addr)]=True
+    for url in ["https://api.dexscreener.com/token-boosts/latest/v1","https://api.dexscreener.com/token-profiles/latest/v1"]:
+        try:
+            for x in get_json(url) or []:
+                chain=(x.get("chainId") or "").lower(); addr=x.get("tokenAddress")
+                if chain in ("solana","bsc") and addr: out[(chain,addr)]=True
+        except Exception: pass
+    return list(out)[:60]
 
-@app.get("/", response_class=HTMLResponse)
-async def home():
-    return """<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>COMANDO 34 V5.3 GEMAS</title><style>body{background:#050a12;color:#eaf2ff;font-family:-apple-system,system-ui,sans-serif;padding:12px}h1{color:#00ff88} .card{background:#0d1a2e;border:1px solid #1e3a5f;border-radius:14px;padding:14px;margin:12px 0} .score{font-size:28px;color:#00ff88} .falta{color:#ffb300;font-size:13px} .ok{color:#00ff88} .radar{width:120px;height:120px;border-radius:50%;border:2px solid #00ff88;margin:auto;position:relative;overflow:hidden} .sweep{position:absolute;inset:0;background:conic-gradient(from 0deg,rgba(0,255,136,.6),transparent 60deg);animation:spin 2s linear infinite} @keyframes spin{to{transform:rotate(360deg)}} button{background:#00ff88;border:0;padding:12px 20px;border-radius:10px;font-weight:800;font-size:16px} .big{font-size:18px} .muted{color:#8aa3c0;font-size:12px}</style></head><body><h1>COMANDO 34 V5.3 GEMAS</h1><div class="radar"><div class="sweep"></div></div><p id="st">CONECTANDO...</p><p class="muted" id="tm"></p><button onclick="load()">ACTIVAR / ESCANEAR GEMAS</button><div id="list"></div><div class="card"><b>Parametros acordados - GEMAS, no gigantes:</b><br>1. Temprana 3pts | 2. Liquidez bloqueada + creador no vacia 2pts | 3. Holders repartidos ninguno &gt;10% 1pt | 4. Comunidad + narrativa 1pt | 5. Volumen real 1.8x 2pts | Momentum 1pt<br>MC 100K-50M. Si es gigante NO SALE. Score &lt;6 NO SALE. Orden por SCORE. Cada token muestra QUE LE FALTA.<br><span class="ok">Antes de entrar VERIFICA en DexScreener: liquidez bloqueada, holders, contrato y comunidad.</span></div><script>async function load(){document.getElementById('st').textContent='ESCANEANDO GEMAS...';try{const r=await fetch('/scan?v='+Date.now());const d=await r.json();document.getElementById('st').textContent='CONECTADO - LIVE - '+d.count+' gemas | Fuente: '+d.source;document.getElementById('tm').textContent='Ultimo escaneo: '+d.time;let h='';d.items.forEach((t,i)=>{let f=t.falta.map(x=>'<div>- '+x+'</div>').join('');h+='<div class="card"><div class="score">'+(i+1)+'. '+t.symbol+' - '+t.score+'/10</div><div class="big">'+t.name+'</div><div>Precio: $'+fmt(t.price)+' | Vol 24h: $'+fmt2(t.vol)+' | MC: $'+fmt2(t.mc)+' | Ratio: '+t.ratio.toFixed(2)+'x</div><div>Momentum 1h: '+t.m1h.toFixed(2)+'% | 24h: '+t.m24h.toFixed(2)+'% | Liquidez: '+(t.liq? '$'+fmt2(t.liq):'N/D')+'</div><div>Cadena: '+t.chain+' | Fuente: '+t.source+'</div><div>Contrato: '+t.contract+'</div><div class="falta"><b>Le falta:</b>'+f+'</div></div>'});if(!d.items.length) h='<div class="card">Sin gemas 4+ en este escaneo. Fuente CoinPaprika chicas 2000. No se muestran gigantes ni monedas con ratio bajo. Vuelve a escanear en unos minutos.</div>';document.getElementById('list').innerHTML=h;}catch(e){document.getElementById('st').textContent='SIN CONEXION - reintenta';}}function fmt(x){if(x>=1e9)return (x/1e9).toFixed(2)+'B';if(x>=1e6)return (x/1e6).toFixed(2)+'M';if(x>=1e3)return (x/1e3).toFixed(2)+'K';if(x>=1)return x.toFixed(2);if(x>=0.01)return x.toFixed(4);return x.toFixed(6)}function fmt2(x){return fmt(x)}load();</script></body></html>"""
+def fetch_pair(item):
+    chain,addr=item
+    try:
+        d=get_json(f"https://api.dexscreener.com/tokens/v1/{chain}/{addr}")
+        pairs=d if isinstance(d,list) else d.get("pairs") or []
+        pairs=[p for p in pairs if (p.get("chainId") or "").lower()==chain]
+        return max(pairs,key=lambda p:((p.get("liquidity") or {}).get("usd") or 0)) if pairs else None
+    except Exception: return None
+
+def evaluate(p):
+    if not p: return None
+    base=p.get("baseToken") or {}; sym=(base.get("symbol") or "").upper(); name=base.get("name") or ""
+    if sym in EXCLUDE_SYMBOLS: return None
+    if any(w in name.lower() for w in EXCLUDE_WORDS): return None
+    liq=float((p.get("liquidity") or {}).get("usd") or 0)
+    vol=float((p.get("volume") or {}).get("h24") or 0)
+    mc=float(p.get("marketCap") or p.get("fdv") or 0)
+    ch=p.get("priceChange") or {}; tx=(p.get("txns") or {}).get("h1") or {}
+    buys=int(tx.get("buys") or 0); sells=int(tx.get("sells") or 0)
+    ratio=(vol/mc) if mc else 0
+    # RECHAZO DURO V5.4: nada de liquidez muerta ni clones presentados como gema
+    if liq<15000 or vol<50000 or mc<20000 or mc>5000000 or ratio<0.8: return None
+    if buys<=sells or buys+sells<30: return None
+    if float(ch.get("m5") or 0)<=-2 or float(ch.get("h1") or 0)>150: return None
+    score=0
+    score+=2 if liq>=50000 else 1
+    score+=2 if ratio>=1.8 else 1
+    score+=2 if buys>=sells*1.5 else 1
+    score+=2 if 5<=float(ch.get("h1") or 0)<=80 else 1
+    score+=1 if 50000<=mc<=1000000 else 0
+    score+=1 if float(ch.get("m5") or 0)>0 else 0
+    if score<8: return None
+    return {"symbol":sym,"name":name,"chain":p.get("chainId"),"contract":base.get("address"),
+      "price":p.get("priceUsd"),"vol24":vol,"mc":mc,"liq":liq,"ratio":round(ratio,2),
+      "h1":ch.get("h1"),"m5":ch.get("m5"),"buys1h":buys,"sells1h":sells,"score":score,"url":p.get("url")}
+
+def scan(force=False):
+    if not force and time.time()-cache["t"]<60: return cache["data"]
+    items=candidates()
+    with ThreadPoolExecutor(max_workers=10) as ex: pairs=list(ex.map(fetch_pair,items))
+    # memoria sigue el maximo aunque la moneda ya salga del filtro
+    for pr in pairs:
+        if not pr: continue
+        addr=(pr.get("baseToken") or {}).get("address"); mc=float(pr.get("marketCap") or pr.get("fdv") or 0)
+        if addr in SEEN and mc: SEEN[addr]["mc_max"]=max(SEEN[addr]["mc_max"],mc)
+    gems=[g for g in (evaluate(p) for p in pairs) if g]
+    gems.sort(key=lambda x:(x["score"],x["ratio"]),reverse=True)
+    gems=gems[:5]
+    for g in gems:
+        k=g["contract"]
+        if k not in SEEN:
+            rec={"t":time.strftime("%Y-%m-%d %H:%M:%S"),"symbol":g["symbol"],"contract":k,
+                 "mc_entrada":g["mc"],"mc_max":g["mc"],"score":g["score"]}
+            SEEN[k]=rec; MEMORY.append(rec)
+        else:
+            SEEN[k]["mc_max"]=max(SEEN[k]["mc_max"],g["mc"])
+    del MEMORY[:-100]
+    cache.update(t=time.time(),data=gems); return gems
+
+def vigilancia():
+    while True:
+        try: scan(force=True)
+        except Exception: pass
+        time.sleep(30)
+
+def page(gems):
+    cards=""
+    for i,g in enumerate(gems,1):
+        cards+=f"<div class=card><h2>{i}. {g['symbol']} - {g['score']}/10</h2><p>{g['name']}<br>Precio: ${g['price']} | Vol 24h: ${g['vol24']:,.0f} | MC: ${g['mc']:,.0f} | Ratio: {g['ratio']}x<br>Liquidez: ${g['liq']:,.0f} | 1h: {g['h1']}% | 5m: {g['m5']}%<br>Compras/Ventas 1h: {g['buys1h']}/{g['sells1h']}<br>Cadena: {g['chain']}<br>Contrato:<br><span class=mono>{g['contract']}</span></p></div>"
+    if not cards: cards="<div class=card><h2>0 GEMAS</h2><p>Esperando lider 10/10. Ningun token paso el rechazo duro V5.4.</p></div>"
+    return f"""<!doctype html><html><head><meta name=viewport content='width=device-width,initial-scale=1'><title>{VERSION}</title>
+<style>body{{background:#050914;color:#fff;font-family:Arial;padding:20px}}h1{{color:#00ff88}}.card{{background:#0b1730;border:1px solid #1e3a5f;border-radius:16px;padding:16px;margin:14px 0;word-break:break-word}}button{{background:#00ff88;border:0;border-radius:12px;padding:16px;font-weight:bold;width:100%}}.mono{{font-size:13px}}</style></head>
+<body><h1>{VERSION}</h1><p>CONECTADO - LIVE - {len(gems)} gemas | Pump.fun temprano + DexScreener | Vigilancia 30s</p>
+<p>Ultimo escaneo: {time.strftime('%H:%M:%S')}</p>
+<button onclick="location.href='/?scan=1'">ACTIVAR / ESCANEAR GEMAS</button>{cards}
+<div class=card><h2>MEMORIA ({len(MEMORY)})</h2><p>{'<br>'.join(html.escape(f"{r['t']} {r['symbol']} {r['score']}/10 MC entrada ${r['mc_entrada']:,.0f} -> max ${r['mc_max']:,.0f} ({(r['mc_max']/r['mc_entrada'] if r['mc_entrada'] else 0):.2f}x)") for r in MEMORY[-10:]) or 'Sin alertas todavia.'}</p></div>
+<p>Filtro duro: sin Portal/wrapped/clones, liquidez &gt;= $15K, volumen &gt;= $50K, ratio &gt;= 0.8x, solo 8/10+</p></body></html>"""
+
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        force="scan=1" in self.path
+        gems=scan(force)
+        if self.path.startswith("/api/radar") or self.path.startswith("/api/memory"):
+            body=json.dumps({"version":VERSION,"gems":gems,"memory":MEMORY},ensure_ascii=False).encode(); ct="application/json"
+        else:
+            body=page(gems).encode(); ct="text/html; charset=utf-8"
+        self.send_response(200); self.send_header("Content-Type",ct); self.send_header("Content-Length",str(len(body))); self.end_headers(); self.wfile.write(body)
+    def log_message(self,*a): pass
+
+if __name__=="__main__":
+    threading.Thread(target=vigilancia,daemon=True).start()
+    ThreadingHTTPServer(("0.0.0.0",int(os.environ.get("PORT","10000"))),H).serve_forever()
