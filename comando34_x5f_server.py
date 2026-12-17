@@ -1,8 +1,8 @@
-import os, json, time, urllib.request
+import os, json, time, html, threading, asyncio, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION="COMANDO 34 V5.4 GEMAS"
+VERSION="COMANDO 34 V6.0.1 TEMPRANO"
 EXCLUDE_SYMBOLS={"BNB","SOL","ETH","BTC","WBNB","WSOL","WETH","USDC","USDT","DAI"}
 EXCLUDE_WORDS=("portal","wrapped","bridged","bridge","wormhole")
 cache={"t":0,"data":[]}
@@ -11,7 +11,7 @@ SEEN={}
 
 def get_json(url):
     req=urllib.request.Request(url,headers={"User-Agent":"COMANDO34/5.4","Accept":"application/json"})
-    with urllib.request.urlopen(req,timeout=12) as r:
+    with urllib.request.urlopen(req,timeout=6) as r:
         return json.loads(r.read().decode("utf-8","ignore"))
 
 def pump_early():
@@ -38,7 +38,7 @@ def candidates():
                 chain=(x.get("chainId") or "").lower(); addr=x.get("tokenAddress")
                 if chain in ("solana","bsc") and addr: out[(chain,addr)]=True
         except Exception: pass
-    return list(out)[:60]
+    return list(out)[:40]
 
 def fetch_pair(item):
     chain,addr=item
@@ -76,6 +76,27 @@ def evaluate(p):
       "price":p.get("priceUsd"),"vol24":vol,"mc":mc,"liq":liq,"ratio":round(ratio,2),
       "h1":ch.get("h1"),"m5":ch.get("m5"),"buys1h":buys,"sells1h":sells,"score":score,"url":p.get("url")}
 
+def holders_check(g):
+    """Holders via RugCheck (Solana). Rechaza concentracion peligrosa."""
+    g["holders"]="sin verificar"; g["top1"]=None; g["top10"]=None
+    if (g.get("chain") or "").lower()!="solana":
+        return g
+    try:
+        d=get_json(f"https://api.rugcheck.xyz/v1/tokens/{g['contract']}/report")
+        known=set((d.get("knownAccounts") or {}).keys())
+        holders=[h for h in (d.get("topHolders") or [])
+                 if h.get("owner") not in known and h.get("address") not in known]
+        pcts=sorted([float(h.get("pct") or 0) for h in holders],reverse=True)
+        if not pcts:
+            return g
+        g["top1"]=round(pcts[0],2); g["top10"]=round(sum(pcts[:10]),2)
+        g["holders"]=f"top1 {g['top1']}% | top10 {g['top10']}%"
+        if g["top1"]>15 or g["top10"]>35:
+            return None
+        return g
+    except Exception:
+        return g
+
 def scan(force=False):
     if not force and time.time()-cache["t"]<60: return cache["data"]
     items=candidates()
@@ -87,7 +108,7 @@ def scan(force=False):
         if addr in SEEN and mc: SEEN[addr]["mc_max"]=max(SEEN[addr]["mc_max"],mc)
     gems=[g for g in (evaluate(p) for p in pairs) if g]
     gems.sort(key=lambda x:(x["score"],x["ratio"]),reverse=True)
-    gems=gems[:5]
+    gems=[g for g in (holders_check(g) for g in gems) if g][:5]
     for g in gems:
         k=g["contract"]
         if k not in SEEN:
@@ -103,12 +124,12 @@ def vigilancia():
     while True:
         try: scan(force=True)
         except Exception: pass
-        time.sleep(30)
+        time.sleep(20)
 
 def page(gems):
     cards=""
     for i,g in enumerate(gems,1):
-        cards+=f"<div class=card><h2>{i}. {g['symbol']} - {g['score']}/10</h2><p>{g['name']}<br>Precio: ${g['price']} | Vol 24h: ${g['vol24']:,.0f} | MC: ${g['mc']:,.0f} | Ratio: {g['ratio']}x<br>Liquidez: ${g['liq']:,.0f} | 1h: {g['h1']}% | 5m: {g['m5']}%<br>Compras/Ventas 1h: {g['buys1h']}/{g['sells1h']}<br>Cadena: {g['chain']}<br>Contrato:<br><span class=mono>{g['contract']}</span></p></div>"
+        cards+=f"<div class=card><h2>{i}. {g['symbol']} - {g['score']}/10</h2><p>{g['name']}<br>Precio: ${g['price']} | Vol 24h: ${g['vol24']:,.0f} | MC: ${g['mc']:,.0f} | Ratio: {g['ratio']}x<br>Liquidez: ${g['liq']:,.0f} | 1h: {g['h1']}% | 5m: {g['m5']}%<br>Holders: {g.get('holders','sin verificar')}<br>Compras/Ventas 1h: {g['buys1h']}/{g['sells1h']}<br>Cadena: {g['chain']}<br>Contrato:<br><span class=mono>{g['contract']}</span></p></div>"
     if not cards: cards="<div class=card><h2>0 GEMAS</h2><p>Esperando lider 10/10. Ningun token paso el rechazo duro V5.4.</p></div>"
     return f"""<!doctype html><html><head><meta name=viewport content='width=device-width,initial-scale=1'><title>{VERSION}</title>
 <style>body{{background:#050914;color:#fff;font-family:Arial;padding:20px}}h1{{color:#00ff88}}.card{{background:#0b1730;border:1px solid #1e3a5f;border-radius:16px;padding:16px;margin:14px 0;word-break:break-word}}button{{background:#00ff88;border:0;border-radius:12px;padding:16px;font-weight:bold;width:100%}}.mono{{font-size:13px}}</style></head>
@@ -116,7 +137,7 @@ def page(gems):
 <p>Ultimo escaneo: {time.strftime('%H:%M:%S')}</p>
 <button onclick="location.href='/?scan=1'">ACTIVAR / ESCANEAR GEMAS</button>{cards}
 <div class=card><h2>MEMORIA ({len(MEMORY)})</h2><p>{'<br>'.join(html.escape(f"{r['t']} {r['symbol']} {r['score']}/10 MC entrada ${r['mc_entrada']:,.0f} -> max ${r['mc_max']:,.0f} ({(r['mc_max']/r['mc_entrada'] if r['mc_entrada'] else 0):.2f}x)") for r in MEMORY[-10:]) or 'Sin alertas todavia.'}</p></div>
-<p>Filtro duro: sin Portal/wrapped/clones, liquidez &gt;= $15K, volumen &gt;= $50K, ratio &gt;= 0.8x, solo 8/10+</p></body></html>"""
+<p>Filtro duro: sin Portal/wrapped/clones, liquidez &gt;= $15K, volumen &gt;= $50K, ratio &gt;= 0.8x, solo 8/10+</p><script>setInterval(function(){{location.reload()}},20000)</script></body></html>"""
 
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -132,3 +153,29 @@ class H(BaseHTTPRequestHandler):
 if __name__=="__main__":
     threading.Thread(target=vigilancia,daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0",int(os.environ.get("PORT","10000"))),H).serve_forever()
+
+_started=False
+def _ensure_vigilancia():
+    global _started
+    if not _started:
+        _started=True
+        threading.Thread(target=vigilancia,daemon=True).start()
+
+async def app(scope, receive, send):
+    if scope.get("type")!="http":
+        return
+    _ensure_vigilancia()
+    path=scope.get("path","/")
+    query=(scope.get("query_string") or b"").decode()
+    if path not in ("/","/api/radar","/api/memory"):
+        body=b"404"; ct=b"text/plain"; status=404
+    else:
+        loop=asyncio.get_event_loop()
+        gems=await loop.run_in_executor(None, lambda: scan(force=("scan=1" in query and time.time()-cache["t"]>20)))
+        if path.startswith("/api/"):
+            body=json.dumps({"version":VERSION,"gems":gems,"memory":MEMORY},ensure_ascii=False).encode(); ct=b"application/json"
+        else:
+            body=page(gems).encode(); ct=b"text/html; charset=utf-8"
+        status=200
+    await send({"type":"http.response.start","status":status,"headers":[[b"content-type",ct],[b"content-length",str(len(body)).encode()]]})
+    await send({"type":"http.response.body","body":body})
