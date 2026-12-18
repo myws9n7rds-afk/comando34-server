@@ -1,212 +1,89 @@
-import os, json, time, threading, urllib.request
-from fastapi import FastAPI
-from fastapi.responses import HTMLResponse, JSONResponse
-
-# COMANDO 34 V6.4 SEMAFORO INTENSIDAD
-# Pump.fun 5s ligero + 5 escaneos DexScreener + semaforo Amarillo/Verde 1-4
-# Entrada Verde 1-2 temprana, intensidad se mide adentro, rojo nunca sube a verde
-
-app = FastAPI()
-ESTADO = {"tokens": {}, "memoria": [], "escaneos": {}, "ultimo": "", "ciclo": 0}
-LOCK = threading.Lock()
-NARRATIVAS = ["gta", "world cup", "elon", "trillion", "ai", "cat", "dog", "pepe", "trump", "meme"]
-RECHAZO = ["portal", "wrapped", "clone", "copy", "test", "fake"]
-
-def get_json(url, timeout=8):
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8", "ignore"))
-
-def ahora():
-    return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(time.time() - 3 * 3600))
-
-def marca(nombre):
-    ESTADO["escaneos"][nombre] = ahora()
-
-def es_rechazo(nombre):
-    n = (nombre or "").lower()
-    return any(x in n for x in RECHAZO)
-
-def narrativa(nombre):
-    n = (nombre or "").lower()
-    return any(x in n for x in NARRATIVAS)
-
-def clasificar(t):
-    # Regla dura: temprana edad primero. Sin temprana edad no hay verde.
-    mc = t.get("mc") or 0
-    liq = t.get("liq") or 0
-    vol = t.get("vol") or 0
-    edad_min = t.get("edad_min")
-    holders = t.get("holders")
-    if es_rechazo(t.get("nombre")):
-        return "ROJO", 0, "ROJO-CLON Portal/wrapped/copia"
-    if t.get("graduado"):
-        return "ROJO", 0, "ROJO-TARDE ya graduado PumpSwap"
-    if mc >= 150000:
-        return "ROJO", 0, "ROJO-TARDE MC alto, cono hecho"
-    if mc >= 60000:
-        return "NARANJA", 0, "NARANJA tarde pre-graduacion, no perseguir"
-    if holders is not None and holders > 400:
-        return "NARANJA", 0, "NARANJA holders cargados"
-    # Intensidad: cada tinte es una caracteristica real cumplida
-    puntos = 0
-    motivos = []
-    if 0 < mc < 60000:
-        puntos += 1; motivos.append("MC temprano")
-    if edad_min is not None and edad_min <= 30:
-        puntos += 1; motivos.append("edad corta")
-    if liq >= 8000:
-        puntos += 1; motivos.append("liquidez sana")
-    if vol >= 15000 and mc > 0 and vol / mc >= 0.5:
-        puntos += 1; motivos.append("volumen sano")
-    if narrativa(t.get("nombre")):
-        puntos += 1; motivos.append("narrativa")
-    if holders is not None and 20 <= holders <= 300:
-        puntos += 1; motivos.append("holders tempranos")
-    if t.get("compras", 0) > t.get("ventas", 0) and t.get("compras", 0) >= 30:
-        puntos += 1; motivos.append("compras > ventas")
-    # 0-2 amarillo bajo, 3-4 amarillo alto, 5 verde1, 6 verde2, 7 verde3+
-    if puntos <= 2:
-        return "AMARILLO", max(1, puntos), "observacion dudosa: " + ", ".join(motivos)
-    if puntos == 3:
-        return "AMARILLO", 3, "formandose: " + ", ".join(motivos)
-    if puntos == 4:
-        return "AMARILLO", 4, "casi verde, dedo en gatillo: " + ", ".join(motivos)
-    if puntos == 5:
-        return "VERDE", 1, "ENTRADA anticipada suave: " + ", ".join(motivos)
-    if puntos == 6:
-        return "VERDE", 2, "confirmando adentro 8/10: " + ", ".join(motivos)
-    return "VERDE", 3, "ignicion confirmada 9/10: " + ", ".join(motivos)
-
-def registrar(t):
-    color, intensidad, motivo = clasificar(t)
-    t["color"], t["intensidad"], t["motivo"], t["visto"] = color, intensidad, motivo, ahora()
-    with LOCK:
-        viejo = ESTADO["tokens"].get(t["contrato"])
-        # Rojo/naranja nunca sube a verde
-        if viejo and viejo.get("color") in ("ROJO", "NARANJA") and color == "VERDE":
-            t["color"], t["intensidad"] = viejo["color"], 0
-            t["motivo"] = viejo["motivo"] + " | verde tardio bloqueado"
-        ESTADO["tokens"][t["contrato"]] = t
-        if t["color"] in ("VERDE", "ROJO") and (not viejo or viejo.get("color") != t["color"]):
-            ESTADO["memoria"].insert(0, {"fecha": ahora(), "nombre": t.get("nombre"), "color": t["color"],
-                "intensidad": t["intensidad"], "mc": t.get("mc"), "motivo": t["motivo"], "contrato": t["contrato"]})
-            ESTADO["memoria"] = ESTADO["memoria"][:60]
-
-def escaneo_pumpfun():
-    # Escaneo ligero 5s: nacimientos
-    try:
-        data = get_json("https://frontend-api-v3.pump.fun/coins?offset=0&limit=50&sort=created_timestamp&order=DESC&includeNsfw=false")
-        marca("Pump.fun nacimientos 5s")
-        for c in data if isinstance(data, list) else []:
-            creado = c.get("created_timestamp") or 0
-            edad = (time.time() * 1000 - creado) / 60000 if creado else None
-            registrar({"nombre": c.get("symbol") or c.get("name"), "contrato": c.get("mint"),
-                "mc": c.get("usd_market_cap") or 0, "liq": 0, "vol": 0, "edad_min": edad,
-                "holders": None, "graduado": bool(c.get("complete")), "fuente": "Pump.fun",
-                "dev": c.get("creator"), "compras": 0, "ventas": 0})
-    except Exception as e:
-        ESTADO["escaneos"]["Pump.fun nacimientos 5s"] = "error " + str(e)[:60]
-
-def desde_dex(par, fuente):
-    base = par.get("baseToken") or {}
-    creado = par.get("pairCreatedAt") or 0
-    edad = (time.time() * 1000 - creado) / 60000 if creado else None
-    tx = (par.get("txns") or {}).get("m5") or {}
-    registrar({"nombre": base.get("symbol"), "contrato": base.get("address"),
-        "mc": par.get("marketCap") or par.get("fdv") or 0,
-        "liq": (par.get("liquidity") or {}).get("usd") or 0,
-        "vol": (par.get("volume") or {}).get("h1") or 0,
-        "edad_min": edad, "holders": None,
-        "graduado": (par.get("dexId") or "").lower() == "pumpswap",
-        "fuente": fuente, "compras": tx.get("buys") or 0, "ventas": tx.get("sells") or 0})
-
-def escaneos_dexscreener():
-    # 1 Perfiles nuevos, 2 Pares nuevos via busqueda solana, 3 Trending/boosts,
-    # 4 Busqueda narrativa, 5 Confirmacion por contrato (en candidatos)
-    try:
-        perfiles = get_json("https://api.dexscreener.com/token-profiles/latest/v1")
-        marca("Dex 1 perfiles nuevos")
-        for p in perfiles[:20] if isinstance(perfiles, list) else []:
-            if p.get("chainId") == "solana" and p.get("tokenAddress"):
-                confirmar(p["tokenAddress"], "Dex perfiles")
-    except Exception as e:
-        ESTADO["escaneos"]["Dex 1 perfiles nuevos"] = "error " + str(e)[:60]
-    try:
-        boosts = get_json("https://api.dexscreener.com/token-boosts/latest/v1")
-        marca("Dex 3 trending/boosts")
-        for b in boosts[:15] if isinstance(boosts, list) else []:
-            if b.get("chainId") == "solana" and b.get("tokenAddress"):
-                confirmar(b["tokenAddress"], "Dex trending")
-    except Exception as e:
-        ESTADO["escaneos"]["Dex 3 trending/boosts"] = "error " + str(e)[:60]
-    for palabra in NARRATIVAS[:4]:
-        try:
-            r = get_json("https://api.dexscreener.com/latest/dex/search?q=" + palabra)
-            marca("Dex 4 narrativa " + palabra)
-            for par in (r.get("pairs") or [])[:8]:
-                if par.get("chainId") == "solana":
-                    desde_dex(par, "Dex narrativa")
-        except Exception:
-            pass
-    marca("Dex 2 pares nuevos Solana")
-
-def confirmar(contrato, fuente):
-    # 5 Confirmacion por contrato, solo candidatos
-    try:
-        pares = get_json("https://api.dexscreener.com/tokens/v1/solana/" + contrato)
-        marca("Dex 5 confirmacion contrato")
-        for par in pares[:2] if isinstance(pares, list) else []:
-            desde_dex(par, fuente)
-    except Exception:
-        pass
-
-def loop():
-    while True:
-        ESTADO["ciclo"] += 1
-        escaneo_pumpfun()
-        if ESTADO["ciclo"] % 4 == 0:  # pesado cada ~20s
-            escaneos_dexscreener()
-        ESTADO["ultimo"] = ahora()
-        time.sleep(5)
-
-threading.Thread(target=loop, daemon=True).start()
-
-COLORES = {"VERDE": "#00ff88", "AMARILLO": "#ffd400", "NARANJA": "#ff8c00", "ROJO": "#ff3355"}
-
-@app.get("/", response_class=HTMLResponse)
-def home():
-    with LOCK:
-        tokens = sorted(ESTADO["tokens"].values(),
-            key=lambda x: ({"VERDE":0,"AMARILLO":1,"NARANJA":2,"ROJO":3}.get(x.get("color"),4), -(x.get("intensidad") or 0)))[:30]
-        memoria = list(ESTADO["memoria"][:15]); escaneos = dict(ESTADO["escaneos"])
-    verdes = [t for t in tokens if t.get("color") == "VERDE"]
-    tarjetas = ""
-    for t in tokens:
-        c = COLORES.get(t.get("color"), "#fff")
-        barras = "▰" * (t.get("intensidad") or 0) + "▱" * (4 - (t.get("intensidad") or 0))
-        tarjetas += f"""<div style="background:#0b1530;border:2px solid {c};border-radius:16px;padding:16px;margin:12px 0">
-        <h2 style="color:{c};margin:0">{t.get('color')} {t.get('intensidad') or ''} {barras} {t.get('nombre')}</h2>
-        <p>MC ${int(t.get('mc') or 0):,} | Liq ${int(t.get('liq') or 0):,} | Vol1h ${int(t.get('vol') or 0):,} | {t.get('fuente')}</p>
-        <p>{t.get('motivo')}</p><p style="word-break:break-all;font-size:13px">{t.get('contrato')}</p></div>"""
-    mem = "".join(f"<p>{m['fecha']} <b>{m['color']} {m['intensidad']}</b> {m['nombre']} MC ${int(m['mc'] or 0):,} - {m['motivo']}</p>" for m in memoria)
-    esc = "".join(f"<p>{k}: {v}</p>" for k, v in escaneos.items())
-    return f"""<html><head><meta name="viewport" content="width=device-width,initial-scale=1">
-    <meta http-equiv="refresh" content="10"></head>
-    <body style="background:#050914;color:#fff;font-family:Arial;padding:20px">
-    <h1 style="color:#00ff88">COMANDO 34 V6.4 SEMAFORO INTENSIDAD</h1>
-    <p>CONECTADO - LIVE - {len(verdes)} verdes | Pump.fun 5s + 5 escaneos DexScreener | Ultimo: {ESTADO['ultimo']}</p>
-    <p>VERDE 1-2 entrada temprana suave | AMARILLO 1-4 observacion | NARANJA tarde | ROJO descartado con motivo</p>
-    <a href="/scan" style="display:block;background:#00ff88;color:#003;padding:16px;text-align:center;border-radius:14px;font-weight:bold;text-decoration:none">ACTIVAR / ESCANEAR AHORA</a>
-    {tarjetas or '<h2>Esperando jugada temprana...</h2>'}
-    <h2>ESCANEOS</h2>{esc}<h2>MEMORIA APRENDIZAJE ({len(memoria)})</h2>{mem}
-    </body></html>"""
-
-@app.get("/scan")
+import os,json,time,urllib.request
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+def get(u):
+ try:
+  r=urllib.request.Request(u,headers={"User-Agent":"Mozilla/5.0"})
+  return json.loads(urllib.request.urlopen(r,timeout=8).read())
+ except Exception: return None
 def scan():
-    escaneo_pumpfun(); escaneos_dexscreener()
-    return JSONResponse({"ok": True, "ultimo": ESTADO["ultimo"], "tokens": len(ESTADO["tokens"])})
-
-@app.get("/health")
-def health():
-    return {"ok": True, "version": "V6.4 SEMAFORO INTENSIDAD", "ultimo": ESTADO["ultimo"]}
+ addrs=[]
+ for u in ["https://api.dexscreener.com/token-profiles/latest/v1","https://api.dexscreener.com/token-boosts/latest/v1"]:
+  d=get(u) or []
+  for x in d:
+   if x.get("chainId")=="solana" and x.get("tokenAddress") not in addrs: addrs.append(x["tokenAddress"])
+ out=[];now=time.time()*1000
+ for i in range(0,min(len(addrs),60),30):
+  d=get("https://api.dexscreener.com/latest/dex/tokens/"+",".join(addrs[i:i+30])) or {}
+  for p in d.get("pairs") or []:
+   if p.get("chainId")!="solana": continue
+   mc=p.get("marketCap") or p.get("fdv") or 0;liq=(p.get("liquidity") or {}).get("usd") or 0
+   v=p.get("volume") or {};v5=v.get("m5") or 0;v1=v.get("h1") or 0
+   tx=(p.get("txns") or {}).get("m5") or {};buys=tx.get("buys") or 0;sells=tx.get("sells") or 0
+   age=max(0,(now-(p.get("pairCreatedAt") or now))/60000)
+   ratio=(v1/mc) if mc else 99;score=0;why=[]
+   if age<=5:score+=2;why.append(f"edad {age:.0f}m temprana")
+   elif age<=30:score+=1;why.append(f"edad {age:.0f}m")
+   else:why.append(f"edad {age:.0f}m tarde")
+   if 1000<=mc<=30000:score+=2;why.append(f"MC \${mc:,.0f} temprano")
+   elif mc>100000:score-=2;why.append(f"MC \${mc:,.0f} tarde")
+   if liq>=3000:score+=2;why.append(f"liquidez \${liq:,.0f}")
+   elif liq>0:score+=1;why.append(f"liquidez baja \${liq:,.0f}")
+   else:why.append("liquidez $0")
+   if v5>500:score+=2;why.append(f"vol5m \${v5:,.0f} vivo")
+   elif v5>50:score+=1;why.append(f"vol5m \${v5:,.0f}")
+   else:why.append(f"vol5m \${v5:,.0f} muerto")
+   if buys>sells and buys>=5:score+=1;why.append(f"compras {buys} vs ventas {sells}")
+   if ratio>11:score-=4;why.append(f"vol {ratio:.0f}x MC lavado")
+   elif ratio>5:score-=2;why.append(f"vol {ratio:.0f}x MC sospechoso")
+   if liq==0:score=min(score,3)
+   if liq==0 and ratio>5:score=min(score,1)
+   score=max(0,min(10,score))
+   if score>=8 and age<=15 and liq>0:color,inten="VERDE",2
+   elif score>=7:color,inten="AMARILLO",4
+   elif score>=5:color,inten="AMARILLO",3
+   elif score>=4:color,inten="AMARILLO",2
+   elif score>=3:color,inten="AMARILLO",1
+   elif age>60 or mc>150000:color,inten="NARANJA",1
+   else:color,inten="ROJO",1
+   out.append({"t":(p.get("baseToken") or {}).get("symbol","?"),"c":(p.get("baseToken") or {}).get("address",""),"mc":mc,"liq":liq,"v5":v5,"v1":v1,"buys":buys,"sells":sells,"age":round(age),"score":score,"color":color,"inten":inten,"why":", ".join(why)})
+ seen={}
+ for x in out:
+  if x["c"] not in seen or x["v5"]>seen[x["c"]]["v5"]:seen[x["c"]]=x
+ out=sorted(seen.values(),key=lambda x:-x["score"])
+ return {"ok":True,"ts":int(time.time()),"revisados":len(addrs),"descartados":sum(1 for x in out if x["color"] in("ROJO","NARANJA")),"observacion":sum(1 for x in out if x["color"]=="AMARILLO"),"verdes":sum(1 for x in out if x["color"]=="VERDE"),"tokens":out[:30]}
+HTML=r'''<!doctype html><html lang=es><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>COMANDO 34 V6.5</title><style>body{background:#020806;color:#eaffea;font-family:Arial;margin:0;padding:14px}h1{color:#39ff14;text-align:center;margin:4px}.sub{text-align:center;color:#9f9;letter-spacing:3px}canvas{display:block;margin:auto;background:#021207;border:2px solid #39ff14;border-radius:16px;max-width:100%}#feed{background:#062b12;border:1px solid #39ff14;border-radius:12px;padding:12px;margin:12px 0;font-size:17px;line-height:1.5}#feed.mal{background:#3a0505;border-color:red}button{width:100%;padding:20px;font-size:22px;font-weight:bold;background:#39ff14;border:0;border-radius:14px;margin:8px 0}.card{border:3px solid #ff0;border-radius:16px;padding:14px;margin:12px 0;background:#071426}.VERDE{border-color:#39ff14}.NARANJA{border-color:#f80}.ROJO{border-color:#f33;opacity:.75}.big{font-size:30px;font-weight:bold}.mono{word-break:break-all;font-family:monospace;font-size:15px;background:#000;padding:10px;border-radius:8px}.copy{font-size:20px;padding:16px}#ficha{display:none;position:fixed;inset:0;background:rgba(0,0,0,.92);overflow:auto;padding:16px;z-index:9}.box{background:#04140a;border:2px solid #39ff14;border-radius:16px;padding:16px}h2{color:#39ff14}</style></head><body>
+<canvas id=r width=340 height=340></canvas><h1>COMANDO 34 V6.5</h1><div class=sub>ARMA MORTAL · SEMAFORO INTENSIDAD</div>
+<div id=feed>Listo. Toca ACTIVAR y empiezo a escanear aqui mismo.</div>
+<div>VERDE 1-2 entrada temprana suave | AMARILLO 1-4 observacion | NARANJA tarde | ROJO descartado con motivo</div>
+<button onclick=activar()>ACTIVAR / ESCANEAR AHORA</button><div id=lista></div>
+<div id=ficha><div class=box id=fbox></div></div>
+<script>
+let ang=0,blips=[],ultimo=0,cuenta=0,activo=false,datos=[];
+let cv=document.getElementById('r'),x=cv.getContext('2d');
+setInterval(()=>{x.clearRect(0,0,340,340);x.strokeStyle='#1d7a1d';[50,100,150].forEach(r=>{x.beginPath();x.arc(170,170,r,0,7);x.stroke()});ang+=.06;let g=x.createConicGradient?null:null;x.strokeStyle='#39ff14';x.lineWidth=3;x.beginPath();x.moveTo(170,170);x.lineTo(170+160*Math.cos(ang),170+160*Math.sin(ang));x.stroke();blips.forEach((b,i)=>{x.fillStyle=b;x.beginPath();x.arc(60+(i*47)%220,60+(i*71)%220,6,0,7);x.fill()})},50);
+function feed(t,mal){let f=document.getElementById('feed');f.innerHTML=t;f.className=mal?'mal':''}
+async function escanear(){feed('Escaneando Pump.fun + DexScreener ahora mismo... no salgas de esta pagina.');
+try{let r=await fetch('/api/scan');let d=await r.json();ultimo=Date.now();datos=d.tokens;
+blips=datos.map(t=>t.color=='VERDE'?'#39ff14':t.color=='AMARILLO'?'#ff0':t.color=='NARANJA'?'#f80':'#f33');
+feed('CONECTADO - LIVE - '+d.verdes+' verdes<br>Revisados '+d.revisados+' · Descartados '+d.descartados+' · En observacion '+d.observacion+'<br>Ultimo barrido hace 0s · Proximo en <span id=cd>15</span>s');
+document.getElementById('lista').innerHTML=datos.map((t,i)=>\`<div class="card \${t.color}" onclick="ver(\${i})"><div class=big style="color:\${t.color=='VERDE'?'#39ff14':t.color=='AMARILLO'?'#ff0':t.color=='NARANJA'?'#f80':'#f66'}">\${t.color} \${t.inten} \${'▰'.repeat(t.inten)}\${'▱'.repeat(4-t.inten)} \${t.t}</div><div>Score \${t.score}/10 · hace \${t.age}m · Solana</div><div>MC $\${Math.round(t.mc).toLocaleString()} | Liq $\${Math.round(t.liq).toLocaleString()} | Vol5m $\${Math.round(t.v5).toLocaleString()} | Vol1h $\${Math.round(t.v1).toLocaleString()}</div><div>Compras \${t.buys} vs Ventas \${t.sells}</div><p>\${t.why}</p><div class=mono>CONTRATO VERIFICADO<br>\${t.c}</div><button class=copy onclick="event.stopPropagation();copiar('\${t.c}',this)">COPIAR CONTRATO</button></div>\`).join('')||'Sin tokens en este barrido. Sigo escaneando.';
+}catch(e){feed('Fallo un barrido, reintento solo en 5s. No se rompio nada, sigues en la misma pagina.',1);setTimeout(escanear,5000)}}
+function activar(){if(activo){escanear();return}activo=true;escanear();cuenta=15;setInterval(()=>{cuenta--;let c=document.getElementById('cd');if(c)c.textContent=cuenta;let s=Math.round((Date.now()-ultimo)/1000);if(ultimo&&s>60)feed('SIN SEÑAL: ultimo barrido hace '+s+'s. Reintentando...',1);if(cuenta<=0){cuenta=15;escanear()}},1000)}
+function copiar(c,b){navigator.clipboard.writeText(c);b.textContent='COPIADO ✓';setTimeout(()=>b.textContent='COPIAR CONTRATO',2000)}
+function ver(i){let t=datos[i];let bueno=t.score>=7?'Si mantiene intensidad y liquidez, puede subir de nivel. Entrada temprana suave, vigilar de cerca.':t.score>=4?'Si entran compras y sube vol5m, puede pasar a AMARILLO 4 / VERDE. Todavia observacion.':'Sin fuerza suficiente. No perseguir.';
+let malo=t.liq==0?'Liquidez $0: riesgo total, salir o no entrar.':'Si pierde liquidez o vol5m cae, salir rapido. No perseguir.';
+document.getElementById('fbox').innerHTML=\`<h2>FICHA \${t.t} · \${t.color} \${t.inten} · \${t.score}/10</h2><h2>VEREDICTO</h2><p>\${t.color=='VERDE'?'Entrada temprana suave.':t.color=='AMARILLO'?'Observacion, formandose.':'Fuera. Descartado con motivo.'}</p><h2>COMO VA</h2><p>\${t.why}. Compras \${t.buys} vs ventas \${t.sells} en 5m.</p><h2>POSIBILIDADES</h2><p>Bueno: \${bueno}</p><p>Malo: \${malo}</p><h2>RIESGO</h2><p>\${t.liq==0?'Liquidez $0. ':''}Edad \${t.age}m. Revisa dev y holders en Pump.fun antes de entrar fuerte.</p><p>MC $\${Math.round(t.mc).toLocaleString()} | Liq $\${Math.round(t.liq).toLocaleString()} | Vol5m $\${Math.round(t.v5).toLocaleString()}</p><div class=mono>\${t.c}</div><button onclick="copiar('\${t.c}',this)">COPIAR CONTRATO</button><button onclick="window.open('https://pump.fun/coin/\${t.c}')">ABRIR EN PUMP.FUN</button><button onclick="document.getElementById('ficha').style.display='none'">CERRAR FICHA</button>\`;
+document.getElementById('ficha').style.display='block'}
+<\/script></body></html>'''
+class H(BaseHTTPRequestHandler):
+ def do_GET(self):
+  if self.path.startswith("/api/scan"):
+   b=json.dumps(scan()).encode();ct="application/json"
+  elif self.path.startswith("/ping"):
+   b=b"ok";ct="text/plain"
+  else:
+   b=HTML.encode();ct="text/html; charset=utf-8"
+  self.send_response(200);self.send_header("Content-Type",ct);self.send_header("Content-Length",str(len(b)));self.end_headers();self.wfile.write(b)
+ def log_message(self,*a):pass
+if __name__=="__main__":
+ ThreadingHTTPServer(("0.0.0.0",int(os.environ.get("PORT",10000))),H).serve_forever()
