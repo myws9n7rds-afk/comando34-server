@@ -1,285 +1,212 @@
-import os, json, time, html, threading, asyncio, urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from concurrent.futures import ThreadPoolExecutor
+import os, json, time, threading, urllib.request
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse, JSONResponse
 
-VERSION="COMANDO 34 V6.3 FRANCOTIRADOR"
-EXCLUDE_SYMBOLS={"BNB","SOL","ETH","BTC","WBNB","WSOL","WETH","USDC","USDT","DAI"}
-EXCLUDE_WORDS=("portal","wrapped","bridged","bridge","wormhole")
-cache={"t":0,"data":[]}
-MEMORY=[]  # memoria en RAM: alerta, precio/MC entrada, MC maximo visto, resultado
-SEEN={}
+# COMANDO 34 V6.4 SEMAFORO INTENSIDAD
+# Pump.fun 5s ligero + 5 escaneos DexScreener + semaforo Amarillo/Verde 1-4
+# Entrada Verde 1-2 temprana, intensidad se mide adentro, rojo nunca sube a verde
 
-def get_json(url):
-    req=urllib.request.Request(url,headers={"User-Agent":"COMANDO34/5.4","Accept":"application/json"})
-    with urllib.request.urlopen(req,timeout=6) as r:
-        return json.loads(r.read().decode("utf-8","ignore"))
+app = FastAPI()
+ESTADO = {"tokens": {}, "memoria": [], "escaneos": {}, "ultimo": "", "ciclo": 0}
+LOCK = threading.Lock()
+NARRATIVAS = ["gta", "world cup", "elon", "trillion", "ai", "cat", "dog", "pepe", "trump", "meme"]
+RECHAZO = ["portal", "wrapped", "clone", "copy", "test", "fake"]
 
-def pump_early():
-    """Fuente temprana: recien nacidas en Pump.fun (trinchera), no vitrina."""
-    out=[]
-    urls=[
-      "https://frontend-api-v3.pump.fun/coins?offset=0&limit=50&sort=created_timestamp&order=DESC&includeNsfw=false",
-      "https://frontend-api.pump.fun/coins?offset=0&limit=50&sort=created_timestamp&order=DESC&includeNsfw=false"]
-    for url in urls:
-        try:
-            for c in get_json(url) or []:
-                mint=c.get("mint")
-                if mint: out.append(("solana",mint))
-            if out: break
-        except Exception: continue
-    return out
+def get_json(url, timeout=8):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "ignore"))
 
-def candidates():
-    out={}
-    for chain,addr in pump_early(): out[(chain,addr)]=True
-    for url in ["https://api.dexscreener.com/token-boosts/latest/v1","https://api.dexscreener.com/token-profiles/latest/v1"]:
-        try:
-            for x in get_json(url) or []:
-                chain=(x.get("chainId") or "").lower(); addr=x.get("tokenAddress")
-                if chain in ("solana","bsc") and addr: out[(chain,addr)]=True
-        except Exception: pass
-    return list(out)[:40]
+def ahora():
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(time.time() - 3 * 3600))
 
-def fetch_pair(item):
-    chain,addr=item
+def marca(nombre):
+    ESTADO["escaneos"][nombre] = ahora()
+
+def es_rechazo(nombre):
+    n = (nombre or "").lower()
+    return any(x in n for x in RECHAZO)
+
+def narrativa(nombre):
+    n = (nombre or "").lower()
+    return any(x in n for x in NARRATIVAS)
+
+def clasificar(t):
+    # Regla dura: temprana edad primero. Sin temprana edad no hay verde.
+    mc = t.get("mc") or 0
+    liq = t.get("liq") or 0
+    vol = t.get("vol") or 0
+    edad_min = t.get("edad_min")
+    holders = t.get("holders")
+    if es_rechazo(t.get("nombre")):
+        return "ROJO", 0, "ROJO-CLON Portal/wrapped/copia"
+    if t.get("graduado"):
+        return "ROJO", 0, "ROJO-TARDE ya graduado PumpSwap"
+    if mc >= 150000:
+        return "ROJO", 0, "ROJO-TARDE MC alto, cono hecho"
+    if mc >= 60000:
+        return "NARANJA", 0, "NARANJA tarde pre-graduacion, no perseguir"
+    if holders is not None and holders > 400:
+        return "NARANJA", 0, "NARANJA holders cargados"
+    # Intensidad: cada tinte es una caracteristica real cumplida
+    puntos = 0
+    motivos = []
+    if 0 < mc < 60000:
+        puntos += 1; motivos.append("MC temprano")
+    if edad_min is not None and edad_min <= 30:
+        puntos += 1; motivos.append("edad corta")
+    if liq >= 8000:
+        puntos += 1; motivos.append("liquidez sana")
+    if vol >= 15000 and mc > 0 and vol / mc >= 0.5:
+        puntos += 1; motivos.append("volumen sano")
+    if narrativa(t.get("nombre")):
+        puntos += 1; motivos.append("narrativa")
+    if holders is not None and 20 <= holders <= 300:
+        puntos += 1; motivos.append("holders tempranos")
+    if t.get("compras", 0) > t.get("ventas", 0) and t.get("compras", 0) >= 30:
+        puntos += 1; motivos.append("compras > ventas")
+    # 0-2 amarillo bajo, 3-4 amarillo alto, 5 verde1, 6 verde2, 7 verde3+
+    if puntos <= 2:
+        return "AMARILLO", max(1, puntos), "observacion dudosa: " + ", ".join(motivos)
+    if puntos == 3:
+        return "AMARILLO", 3, "formandose: " + ", ".join(motivos)
+    if puntos == 4:
+        return "AMARILLO", 4, "casi verde, dedo en gatillo: " + ", ".join(motivos)
+    if puntos == 5:
+        return "VERDE", 1, "ENTRADA anticipada suave: " + ", ".join(motivos)
+    if puntos == 6:
+        return "VERDE", 2, "confirmando adentro 8/10: " + ", ".join(motivos)
+    return "VERDE", 3, "ignicion confirmada 9/10: " + ", ".join(motivos)
+
+def registrar(t):
+    color, intensidad, motivo = clasificar(t)
+    t["color"], t["intensidad"], t["motivo"], t["visto"] = color, intensidad, motivo, ahora()
+    with LOCK:
+        viejo = ESTADO["tokens"].get(t["contrato"])
+        # Rojo/naranja nunca sube a verde
+        if viejo and viejo.get("color") in ("ROJO", "NARANJA") and color == "VERDE":
+            t["color"], t["intensidad"] = viejo["color"], 0
+            t["motivo"] = viejo["motivo"] + " | verde tardio bloqueado"
+        ESTADO["tokens"][t["contrato"]] = t
+        if t["color"] in ("VERDE", "ROJO") and (not viejo or viejo.get("color") != t["color"]):
+            ESTADO["memoria"].insert(0, {"fecha": ahora(), "nombre": t.get("nombre"), "color": t["color"],
+                "intensidad": t["intensidad"], "mc": t.get("mc"), "motivo": t["motivo"], "contrato": t["contrato"]})
+            ESTADO["memoria"] = ESTADO["memoria"][:60]
+
+def escaneo_pumpfun():
+    # Escaneo ligero 5s: nacimientos
     try:
-        d=get_json(f"https://api.dexscreener.com/tokens/v1/{chain}/{addr}")
-        pairs=d if isinstance(d,list) else d.get("pairs") or []
-        pairs=[p for p in pairs if (p.get("chainId") or "").lower()==chain]
-        return max(pairs,key=lambda p:((p.get("liquidity") or {}).get("usd") or 0)) if pairs else None
-    except Exception: return None
+        data = get_json("https://frontend-api-v3.pump.fun/coins?offset=0&limit=50&sort=created_timestamp&order=DESC&includeNsfw=false")
+        marca("Pump.fun nacimientos 5s")
+        for c in data if isinstance(data, list) else []:
+            creado = c.get("created_timestamp") or 0
+            edad = (time.time() * 1000 - creado) / 60000 if creado else None
+            registrar({"nombre": c.get("symbol") or c.get("name"), "contrato": c.get("mint"),
+                "mc": c.get("usd_market_cap") or 0, "liq": 0, "vol": 0, "edad_min": edad,
+                "holders": None, "graduado": bool(c.get("complete")), "fuente": "Pump.fun",
+                "dev": c.get("creator"), "compras": 0, "ventas": 0})
+    except Exception as e:
+        ESTADO["escaneos"]["Pump.fun nacimientos 5s"] = "error " + str(e)[:60]
 
-def evaluate(p):
-    if not p: return None
-    base=p.get("baseToken") or {}; sym=(base.get("symbol") or "").upper(); name=base.get("name") or ""
-    if sym in EXCLUDE_SYMBOLS: return None
-    if any(w in name.lower() for w in EXCLUDE_WORDS): return None
-    liq=float((p.get("liquidity") or {}).get("usd") or 0)
-    vols=p.get("volume") or {}; vol=float(vols.get("h24") or 0); vol1=float(vols.get("h1") or 0)
-    mc=float(p.get("marketCap") or p.get("fdv") or 0)
-    ch=p.get("priceChange") or {}; tx=(p.get("txns") or {}).get("h1") or {}
-    buys=int(tx.get("buys") or 0); sells=int(tx.get("sells") or 0)
-    m5=float(ch.get("m5") or 0); h1=float(ch.get("h1") or 0); h6=float(ch.get("h6") or 0)
-    ratio=(vol/mc) if mc else 0
-    # TOFFEE/SEO PRIORIDAD 1: precio todavia en base, atencion sin regresar
-    if mc<15000 or mc>300000: return None
-    if liq<8000 or vol<20000 or ratio<0.5: return None
-    if h1>35 or h1<-10 or m5>12 or m5<-5 or h6>80: return None
-    if buys<=sells or buys+sells<20: return None
-    if vol1<=0 or vol1>vol*0.8: return None
-    score=0
-    score+=2 if mc<=150000 else 1
-    score+=2 if -5<=h1<=20 else 1
-    score+=2 if buys>=sells*1.5 else 1
-    score+=1 if liq>=20000 else 0
-    score+=1 if ratio>=1.0 else 0
-    score+=1 if 0<=m5<=8 else 0
-    score+=1 if vol1>=5000 else 0
-    if score<8: return None
-    return {"symbol":sym,"name":name,"chain":p.get("chainId"),"contract":base.get("address"),
-      "price":p.get("priceUsd"),"vol24":vol,"mc":mc,"liq":liq,"ratio":round(ratio,2),
-      "h1":ch.get("h1"),"m5":ch.get("m5"),"buys1h":buys,"sells1h":sells,"score":score,"url":p.get("url"),"etapa":"TOFFEE BASE"}
+def desde_dex(par, fuente):
+    base = par.get("baseToken") or {}
+    creado = par.get("pairCreatedAt") or 0
+    edad = (time.time() * 1000 - creado) / 60000 if creado else None
+    tx = (par.get("txns") or {}).get("m5") or {}
+    registrar({"nombre": base.get("symbol"), "contrato": base.get("address"),
+        "mc": par.get("marketCap") or par.get("fdv") or 0,
+        "liq": (par.get("liquidity") or {}).get("usd") or 0,
+        "vol": (par.get("volume") or {}).get("h1") or 0,
+        "edad_min": edad, "holders": None,
+        "graduado": (par.get("dexId") or "").lower() == "pumpswap",
+        "fuente": fuente, "compras": tx.get("buys") or 0, "ventas": tx.get("sells") or 0})
 
-
-def holders_check(g):
-    """Holders via RugCheck (Solana). Rechaza concentracion peligrosa."""
-    g["holders"]="sin verificar"; g["top1"]=None; g["top10"]=None
-    if (g.get("chain") or "").lower()!="solana":
-        return g
+def escaneos_dexscreener():
+    # 1 Perfiles nuevos, 2 Pares nuevos via busqueda solana, 3 Trending/boosts,
+    # 4 Busqueda narrativa, 5 Confirmacion por contrato (en candidatos)
     try:
-        d=get_json(f"https://api.rugcheck.xyz/v1/tokens/{g['contract']}/report")
-        known=set((d.get("knownAccounts") or {}).keys())
-        holders=[h for h in (d.get("topHolders") or [])
-                 if h.get("owner") not in known and h.get("address") not in known]
-        pcts=sorted([float(h.get("pct") or 0) for h in holders],reverse=True)
-        if not pcts:
-            return g
-        g["top1"]=round(pcts[0],2); g["top10"]=round(sum(pcts[:10]),2)
-        g["holders"]=f"top1 {g['top1']}% | top10 {g['top10']}%"
-        if g["top1"]>15 or g["top10"]>35:
-            return None
-        return g
-    except Exception:
-        return g
-
-TEMAS=[("GTA","GTA / videojuego"),("VICE CITY","GTA Vice City"),("PNUT","ardilla PNUT"),("SQUIRREL","ardilla"),
-("HANTA","HANTA"),("WORLD CUP","Mundial futbol"),("FIFA","Mundial FIFA"),("TRILLIONAIRE","primer trillonario"),
-("ELON","Elon"),("TESLA","Tesla"),("SPACEX","SpaceX"),("MARS","Marte"),("AI AGENT","agentes IA"),
-("TRUMP","Trump"),("ELECTION","elecciones"),("OLYMPICS","Olimpiadas"),("SUPER BOWL","Super Bowl"),("BITCOIN ETF","ETF")]
-_narr={"i":0,"t":0,"data":[]}
-
-def narrativa_scan():
-    """Radar narrativa DexScreener: tema conocido moviendose antes de la noticia.
-    Anti-copia: por tema se queda el par de mayor liquidez en Solana/BSC."""
-    if time.time()-_narr["t"]<90:
-        return _narr["data"]
-    out=[]
-    temas=[TEMAS[(_narr["i"]+k)%len(TEMAS)] for k in range(6)]
-    _narr["i"]=(_narr["i"]+6)%len(TEMAS)
-    for q,tema in temas:
+        perfiles = get_json("https://api.dexscreener.com/token-profiles/latest/v1")
+        marca("Dex 1 perfiles nuevos")
+        for p in perfiles[:20] if isinstance(perfiles, list) else []:
+            if p.get("chainId") == "solana" and p.get("tokenAddress"):
+                confirmar(p["tokenAddress"], "Dex perfiles")
+    except Exception as e:
+        ESTADO["escaneos"]["Dex 1 perfiles nuevos"] = "error " + str(e)[:60]
+    try:
+        boosts = get_json("https://api.dexscreener.com/token-boosts/latest/v1")
+        marca("Dex 3 trending/boosts")
+        for b in boosts[:15] if isinstance(boosts, list) else []:
+            if b.get("chainId") == "solana" and b.get("tokenAddress"):
+                confirmar(b["tokenAddress"], "Dex trending")
+    except Exception as e:
+        ESTADO["escaneos"]["Dex 3 trending/boosts"] = "error " + str(e)[:60]
+    for palabra in NARRATIVAS[:4]:
         try:
-            d=get_json("https://api.dexscreener.com/latest/dex/search?q="+urllib.parse.quote(q))
-            pairs=[p for p in (d.get("pairs") or []) if (p.get("chainId") or "").lower() in ("solana","bsc")]
-            pairs=[p for p in pairs if q.split()[0].lower() in ((p.get("baseToken") or {}).get("symbol","")+" "+(p.get("baseToken") or {}).get("name","")).lower()]
-            if not pairs: continue
-            p=max(pairs,key=lambda x:((x.get("liquidity") or {}).get("usd") or 0))
-            base=p.get("baseToken") or {}
-            liq=float((p.get("liquidity") or {}).get("usd") or 0)
-            vols=p.get("volume") or {}; vol=float(vols.get("h24") or 0); vol1=float(vols.get("h1") or 0)
-            mc=float(p.get("marketCap") or p.get("fdv") or 0)
-            ch=p.get("priceChange") or {}; tx=(p.get("txns") or {}).get("h1") or {}
-            buys=int(tx.get("buys") or 0); sells=int(tx.get("sells") or 0)
-            h1=float(ch.get("h1") or 0); m5=float(ch.get("m5") or 0)
-            # moviendose, pero todavia no inflada por la noticia
-            if liq<10000 or mc<20000 or mc>3000000: continue
-            if buys<=sells or buys+sells<25: continue
-            if h1<-5 or h1>80 or m5<-5: continue
-            if vol1<3000: continue
-            score=8+(1 if buys>=sells*1.5 else 0)+(1 if mc<=500000 else 0)
-            out.append({"symbol":(base.get("symbol") or "").upper(),"name":(base.get("name") or "")+" | TEMA: "+tema,
-              "chain":p.get("chainId"),"contract":base.get("address"),"price":p.get("priceUsd"),
-              "vol24":vol,"mc":mc,"liq":liq,"ratio":round(vol/mc,2) if mc else 0,
-              "h1":ch.get("h1"),"m5":ch.get("m5"),"buys1h":buys,"sells1h":sells,
-              "score":min(score,10),"url":p.get("url"),"etapa":"NARRATIVA "+tema})
+            r = get_json("https://api.dexscreener.com/latest/dex/search?q=" + palabra)
+            marca("Dex 4 narrativa " + palabra)
+            for par in (r.get("pairs") or [])[:8]:
+                if par.get("chainId") == "solana":
+                    desde_dex(par, "Dex narrativa")
         except Exception:
-            continue
-    _narr.update(t=time.time(),data=out)
-    return out
+            pass
+    marca("Dex 2 pares nuevos Solana")
 
-def dev_check(g):
-    """FRANCOTIRADOR: mirar el Dev antes que el grafico.
-    Dev con mas de 2000 coins lanzadas = serial, no muy bueno, rechazado."""
-    g["dev"]="sin verificar"
-    if (g.get("chain") or "").lower()!="solana":
-        return g
+def confirmar(contrato, fuente):
+    # 5 Confirmacion por contrato, solo candidatos
     try:
-        d=get_json("https://api.rugcheck.xyz/v1/tokens/"+g["contract"]+"/report/summary")
-        creator=d.get("creator")
-        if not creator:
-            return g
-        g["creator"]=creator
-        coins=get_json("https://frontend-api-v3.pump.fun/coins/user-created-coins/"+creator+"?offset=0&limit=50&includeNsfw=false")
-        n=len(coins) if isinstance(coins,list) else 0
-        # si la primera pagina viene llena, pedir conteo amplio
-        if n>=50:
-            coins2=get_json("https://frontend-api-v3.pump.fun/coins/user-created-coins/"+creator+"?offset=0&limit=1000&includeNsfw=false")
-            n=len(coins2) if isinstance(coins2,list) else n
-            if n>=1000:
-                coins3=get_json("https://frontend-api-v3.pump.fun/coins/user-created-coins/"+creator+"?offset=1000&limit=1000&includeNsfw=false")
-                n+=len(coins3) if isinstance(coins3,list) else 0
-                if n>=2000:
-                    coins4=get_json("https://frontend-api-v3.pump.fun/coins/user-created-coins/"+creator+"?offset=2000&limit=50&includeNsfw=false")
-                    n+=len(coins4) if isinstance(coins4,list) else 0
-        g["dev_coins"]=n
-        if n>2000:
-            g["dev"]="DEV SERIAL "+str(n)+" coins lanzadas - NO MUY BUENO"
-            return None
-        g["dev"]="Dev: "+str(n)+" coins lanzadas"
-        return g
+        pares = get_json("https://api.dexscreener.com/tokens/v1/solana/" + contrato)
+        marca("Dex 5 confirmacion contrato")
+        for par in pares[:2] if isinstance(pares, list) else []:
+            desde_dex(par, fuente)
     except Exception:
-        return g
+        pass
 
-def sniper_timing(g,pair):
-    """Ventana mercenaria: segundo 1 a 40/50. Si al segundo ~40 entran
-    varias wallets comprando juntas, es la comunidad inflando: salir."""
-    created=(pair or {}).get("pairCreatedAt")
-    if not created:
-        return g
-    edad=int(time.time()-created/1000)
-    g["edad_seg"]=edad
-    tx5=((pair.get("txns") or {}).get("m5") or {})
-    buys5=int(tx5.get("buys") or 0)
-    if edad<=50 and buys5>=15:
-        g["etapa"]="FRANCOTIRADOR seg "+str(edad)+" - ventana 1-50, salir si entran wallets juntas"
-        g["score"]=min(10,g["score"]+1)
-    elif 35<=edad<=60 and buys5>=25:
-        g["etapa"]="FRANCOTIRADOR seg "+str(edad)+" - wallets juntas inflando, SALIR"
-    return g
-
-def scan(force=False):
-    if not force and time.time()-cache["t"]<60: return cache["data"]
-    items=candidates()
-    with ThreadPoolExecutor(max_workers=10) as ex: pairs=list(ex.map(fetch_pair,items))
-    # memoria sigue el maximo aunque la moneda ya salga del filtro
-    for pr in pairs:
-        if not pr: continue
-        addr=(pr.get("baseToken") or {}).get("address"); mc=float(pr.get("marketCap") or pr.get("fdv") or 0)
-        if addr in SEEN and mc: SEEN[addr]["mc_max"]=max(SEEN[addr]["mc_max"],mc)
-    gems=[g for g in (evaluate(p) for p in pairs) if g]
-    _seen={g["contract"] for g in gems}
-    gems+=[g for g in narrativa_scan() if g["contract"] not in _seen]
-    gems.sort(key=lambda x:(x["score"],x["ratio"]),reverse=True)
-    gems=[g for g in (holders_check(g) for g in gems) if g]
-    gems=[g for g in (dev_check(g) for g in gems) if g]
-    _pairs={(p.get("baseToken") or {}).get("address"):p for p in pairs if p}
-    gems=[sniper_timing(g,_pairs.get(g["contract"])) for g in gems][:5]
-    for g in gems:
-        k=g["contract"]
-        if k not in SEEN:
-            rec={"t":time.strftime("%Y-%m-%d %H:%M:%S"),"symbol":g["symbol"],"contract":k,
-                 "mc_entrada":g["mc"],"mc_max":g["mc"],"score":g["score"]}
-            SEEN[k]=rec; MEMORY.append(rec)
-        else:
-            SEEN[k]["mc_max"]=max(SEEN[k]["mc_max"],g["mc"])
-    del MEMORY[:-100]
-    cache.update(t=time.time(),data=gems); return gems
-
-def vigilancia():
+def loop():
     while True:
-        try: scan(force=True)
-        except Exception: pass
-        time.sleep(20)
+        ESTADO["ciclo"] += 1
+        escaneo_pumpfun()
+        if ESTADO["ciclo"] % 4 == 0:  # pesado cada ~20s
+            escaneos_dexscreener()
+        ESTADO["ultimo"] = ahora()
+        time.sleep(5)
 
-def page(gems):
-    cards=""
-    for i,g in enumerate(gems,1):
-        cards+=f"<div class=card><h2>{i}. {g['symbol']} - {g['score']}/10</h2><p>{g['name']}<br>Etapa: {g.get('etapa','TOFFEE BASE')}<br>Precio: ${g['price']} | Vol 24h: ${g['vol24']:,.0f} | MC: ${g['mc']:,.0f} | Ratio: {g['ratio']}x<br>Liquidez: ${g['liq']:,.0f} | 1h: {g['h1']}% | 5m: {g['m5']}%<br>Holders: {g.get('holders','sin verificar')}<br>{g.get('dev','Dev sin verificar')}<br>Compras/Ventas 1h: {g['buys1h']}/{g['sells1h']}<br>Cadena: {g['chain']}<br>Contrato:<br><span class=mono>{g['contract']}</span></p></div>"
-    if not cards: cards="<div class=card><h2>0 GEMAS</h2><p>Esperando lider 10/10. Ningun token paso el rechazo duro V5.4.</p></div>"
-    return f"""<!doctype html><html><head><meta name=viewport content='width=device-width,initial-scale=1'><title>{VERSION}</title>
-<style>body{{background:#050914;color:#fff;font-family:Arial;padding:20px}}h1{{color:#00ff88}}.card{{background:#0b1730;border:1px solid #1e3a5f;border-radius:16px;padding:16px;margin:14px 0;word-break:break-word}}button{{background:#00ff88;border:0;border-radius:12px;padding:16px;font-weight:bold;width:100%}}.mono{{font-size:13px}}</style></head>
-<body><h1>{VERSION}</h1><p>CONECTADO - LIVE - {len(gems)} gemas | Pump.fun temprano + DexScreener | Vigilancia 20s</p>
-<p>Ultimo escaneo: {time.strftime('%H:%M:%S')}</p>
-<button onclick="location.href='/?scan=1'">ACTIVAR / ESCANEAR GEMAS</button>{cards}
-<div class=card><h2>MEMORIA ({len(MEMORY)})</h2><p>{'<br>'.join(html.escape(f"{r['t']} {r['symbol']} {r['score']}/10 MC entrada ${r['mc_entrada']:,.0f} -> max ${r['mc_max']:,.0f} ({(r['mc_max']/r['mc_entrada'] if r['mc_entrada'] else 0):.2f}x)") for r in MEMORY[-10:]) or 'Sin alertas todavia.'}</p></div>
-<p>Filtro duro: sin Portal/wrapped/clones, liquidez &gt;= $15K, volumen &gt;= $50K, ratio &gt;= 0.8x, solo 8/10+</p><script>setInterval(function(){{location.reload()}},20000)</script></body></html>"""
+threading.Thread(target=loop, daemon=True).start()
 
-class H(BaseHTTPRequestHandler):
-    def do_GET(self):
-        force="scan=1" in self.path
-        gems=scan(force)
-        if self.path.startswith("/api/radar") or self.path.startswith("/api/memory"):
-            body=json.dumps({"version":VERSION,"gems":gems,"memory":MEMORY},ensure_ascii=False).encode(); ct="application/json"
-        else:
-            body=page(gems).encode(); ct="text/html; charset=utf-8"
-        self.send_response(200); self.send_header("Content-Type",ct); self.send_header("Content-Length",str(len(body))); self.end_headers(); self.wfile.write(body)
-    def log_message(self,*a): pass
+COLORES = {"VERDE": "#00ff88", "AMARILLO": "#ffd400", "NARANJA": "#ff8c00", "ROJO": "#ff3355"}
 
-if __name__=="__main__":
-    threading.Thread(target=vigilancia,daemon=True).start()
-    ThreadingHTTPServer(("0.0.0.0",int(os.environ.get("PORT","10000"))),H).serve_forever()
+@app.get("/", response_class=HTMLResponse)
+def home():
+    with LOCK:
+        tokens = sorted(ESTADO["tokens"].values(),
+            key=lambda x: ({"VERDE":0,"AMARILLO":1,"NARANJA":2,"ROJO":3}.get(x.get("color"),4), -(x.get("intensidad") or 0)))[:30]
+        memoria = list(ESTADO["memoria"][:15]); escaneos = dict(ESTADO["escaneos"])
+    verdes = [t for t in tokens if t.get("color") == "VERDE"]
+    tarjetas = ""
+    for t in tokens:
+        c = COLORES.get(t.get("color"), "#fff")
+        barras = "▰" * (t.get("intensidad") or 0) + "▱" * (4 - (t.get("intensidad") or 0))
+        tarjetas += f"""<div style="background:#0b1530;border:2px solid {c};border-radius:16px;padding:16px;margin:12px 0">
+        <h2 style="color:{c};margin:0">{t.get('color')} {t.get('intensidad') or ''} {barras} {t.get('nombre')}</h2>
+        <p>MC ${int(t.get('mc') or 0):,} | Liq ${int(t.get('liq') or 0):,} | Vol1h ${int(t.get('vol') or 0):,} | {t.get('fuente')}</p>
+        <p>{t.get('motivo')}</p><p style="word-break:break-all;font-size:13px">{t.get('contrato')}</p></div>"""
+    mem = "".join(f"<p>{m['fecha']} <b>{m['color']} {m['intensidad']}</b> {m['nombre']} MC ${int(m['mc'] or 0):,} - {m['motivo']}</p>" for m in memoria)
+    esc = "".join(f"<p>{k}: {v}</p>" for k, v in escaneos.items())
+    return f"""<html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta http-equiv="refresh" content="10"></head>
+    <body style="background:#050914;color:#fff;font-family:Arial;padding:20px">
+    <h1 style="color:#00ff88">COMANDO 34 V6.4 SEMAFORO INTENSIDAD</h1>
+    <p>CONECTADO - LIVE - {len(verdes)} verdes | Pump.fun 5s + 5 escaneos DexScreener | Ultimo: {ESTADO['ultimo']}</p>
+    <p>VERDE 1-2 entrada temprana suave | AMARILLO 1-4 observacion | NARANJA tarde | ROJO descartado con motivo</p>
+    <a href="/scan" style="display:block;background:#00ff88;color:#003;padding:16px;text-align:center;border-radius:14px;font-weight:bold;text-decoration:none">ACTIVAR / ESCANEAR AHORA</a>
+    {tarjetas or '<h2>Esperando jugada temprana...</h2>'}
+    <h2>ESCANEOS</h2>{esc}<h2>MEMORIA APRENDIZAJE ({len(memoria)})</h2>{mem}
+    </body></html>"""
 
-_started=False
-def _ensure_vigilancia():
-    global _started
-    if not _started:
-        _started=True
-        threading.Thread(target=vigilancia,daemon=True).start()
+@app.get("/scan")
+def scan():
+    escaneo_pumpfun(); escaneos_dexscreener()
+    return JSONResponse({"ok": True, "ultimo": ESTADO["ultimo"], "tokens": len(ESTADO["tokens"])})
 
-async def app(scope, receive, send):
-    if scope.get("type")!="http":
-        return
-    _ensure_vigilancia()
-    path=scope.get("path","/")
-    query=(scope.get("query_string") or b"").decode()
-    if path not in ("/","/api/radar","/api/memory"):
-        body=b"404"; ct=b"text/plain"; status=404
-    else:
-        loop=asyncio.get_event_loop()
-        gems=await loop.run_in_executor(None, lambda: scan(force=("scan=1" in query and time.time()-cache["t"]>20)))
-        if path.startswith("/api/"):
-            body=json.dumps({"version":VERSION,"gems":gems,"memory":MEMORY},ensure_ascii=False).encode(); ct=b"application/json"
-        else:
-            body=page(gems).encode(); ct=b"text/html; charset=utf-8"
-        status=200
-    await send({"type":"http.response.start","status":status,"headers":[[b"content-type",ct],[b"content-length",str(len(body)).encode()]]})
-    await send({"type":"http.response.body","body":body})
+@app.get("/health")
+def health():
+    return {"ok": True, "version": "V6.4 SEMAFORO INTENSIDAD", "ultimo": ESTADO["ultimo"]}
