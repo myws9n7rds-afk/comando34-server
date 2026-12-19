@@ -37,7 +37,7 @@ h1{margin:0;font-size:29px;line-height:1;white-space:nowrap}h2{margin:4px 0;colo
 .vacio{color:#c8f7d4;padding:18px 4px;font-weight:700}
 </style></head><body><div class="wrap">
 <div class="head"><canvas id="radar" width="224" height="224"></canvas>
-<div><h1>COMANDO 34</h1><h2>V1.9.3 SOMBRA</h2><div class="sub">FRANCOTIRADOR</div></div></div>
+<div><h1>COMANDO 34</h1><h2>V1.9.4 SOMBRA</h2><div class="sub">FRANCOTIRADOR</div></div></div>
 <div class="estado" id="estado">Radar detenido. Toca ACTIVAR RADAR.</div>
 <div class="row"><button id="btn" onclick="alternar()">ACTIVAR RADAR</button>
 <button id="scan" onclick="escanear()">ESCANEAR<br>AHORA</button></div>
@@ -53,13 +53,13 @@ resumen=document.getElementById('resumen'),lista=document.getElementById('lista'
 cv=document.getElementById('radar'),ctx=cv.getContext('2d');
 const TEMAS=[
  ['IA',['AI','AGENT','GPT','BOT','NEURAL','ROBOT']],
- ['POLÍTICA',[' 【entity-TRUMP¦canonical_name=TRUMP】','MAGA',' 【entity-BIDEN¦canonical_name=BIDEN】',' 【entity-MILEI¦canonical_name=MILEI】','PRESIDENT','ELECTION']],
- [' 【entity-ELON¦canonical_name=Elon Musk】/X',[' 【entity-ELON¦canonical_name=Elon Musk】',' 【entity-MUSK¦canonical_name=Elon Musk】',' 【entity-TESLA¦canonical_name=TESLA】',' 【entity-SPACEX¦canonical_name=SPACEX】','GROK']],
+ ['POLÍTICA',['【entity-TRUMP¦canonical_name=TRUMP】','MAGA','【entity-BIDEN¦canonical_name=BIDEN】','【entity-MILEI¦canonical_name=MILEI】','PRESIDENT','ELECTION']],
+ ['【entity-ELON¦canonical_name=Elon Musk】/X',['【entity-ELON¦canonical_name=Elon Musk】','【entity-MUSK¦canonical_name=Elon Musk】','【entity-TESLA¦canonical_name=TESLA】','【entity-SPACEX¦canonical_name=SPACEX】','GROK']],
  ['GATO',['CAT','GATO','MEOW','KITTY','NEKO']],
  ['PERRO',['DOG','PERRO','SHIB','DOGE','PUPPY','BONK']],
  ['RANA',['PEPE','FROG','RANA','TOAD']],
  ['NAVIDAD',['SANTA','XMAS','CHRISTMAS','NAVIDAD','GRINCH']],
- ['DEPORTE',['CRICKET','FOOTBALL','SOCCER',' 【entity-NBA¦canonical_name=NBA】',' 【entity-NFL¦canonical_name=NFL】','GOAL','TOP']],
+ ['DEPORTE',['CRICKET','FOOTBALL','SOCCER','【entity-NBA¦canonical_name=NBA】','【entity-NFL¦canonical_name=NFL】','GOAL','TOP']],
  ['DINERO',['MOON','RICH','MILLION','GOLD','MONEY','PUMP']],
  ['MEME',['WOJAK','CHAD','BASED','SIGMA','GIGACHAD']]
 ];
@@ -84,25 +84,38 @@ function chipsSocial(t){
  return c;
 }
 function cargarMeta(t,uri){
- if(!uri){t.fuentes++;pintarSuave();return}
+ if(!uri)return;
  fetch(ipfs(uri)).then(r=>r.json()).then(function(m){
-  t.fuentes++;
-  if(m){
-   if(m.image&&!t.imagen)t.imagen=ipfs(m.image);
-   if(m.twitter)t.redes.twitter=m.twitter;
-   if(m.website)t.redes.website=m.website;
-   if(m.telegram)t.redes.telegram=m.telegram;
-  }
+  if(!m||typeof m!=='object')return;
+  if(!t.metaOk){t.metaOk=true;t.fuentes++}
+  if(m.image&&!t.imagen)t.imagen=ipfs(m.image);
+  if(m.twitter)t.redes.twitter=m.twitter;
+  if(m.website)t.redes.website=m.website;
+  if(m.telegram)t.redes.telegram=m.telegram;
   pintarSuave();
- }).catch(function(){t.fuentes++;pintarSuave()});
+ }).catch(function(){});
+}
+function cargarPump(t){
+ fetch('https://frontend-api-v3.pump.fun/coins/'+t.mint)
+ .then(r=>r.json()).then(function(d){
+  if(!d||!d.mint)return;
+  if(!t.pumpOk){t.pumpOk=true;t.fuentes++}
+  if(d.image_uri&&!t.imagen)t.imagen=ipfs(d.image_uri);
+  if(d.twitter)t.redes.twitter=d.twitter;
+  if(d.website)t.redes.website=d.website;
+  if(d.telegram)t.redes.telegram=d.telegram;
+  if(d.usd_market_cap&&Number(d.usd_market_cap)>0)
+   t.mcUsd=Number(d.usd_market_cap);
+  pintarSuave();
+ }).catch(function(){});
 }
 function seguirDex(t){
  if(Date.now()-t.nacio>180000)return;
  fetch('https://api.dexscreener.com/latest/dex/tokens/'+t.mint)
  .then(r=>r.json()).then(function(d){
   const pares=(d&&d.pairs)||[];
+  if(!pares.length)return;
   if(!t.dexOk){t.dexOk=true;t.fuentes++}
-  if(!pares.length){pintarSuave();return}
   const p=pares[0];
   if(p.info){
    if(p.info.imageUrl&&!t.imagen)t.imagen=p.info.imageUrl;
@@ -110,13 +123,14 @@ function seguirDex(t){
    if(p.info.websites&&p.info.websites.length)t.redes.website=p.info.websites[0].url;
   }
   pintarSuave();
- }).catch(function(){
-  if(!t.dexOk){t.dexOk=true;t.fuentes++}
- });
+ }).catch(function(){});
 }
 setInterval(function(){
  if(!activo)return;
- tokens.forEach(seguirDex);
+ tokens.forEach(function(t){
+  seguirDex(t);
+  if(!t.pumpOk||!t.imagen)cargarPump(t);
+ });
 },6000);
 setInterval(function(){
  const ahora=Date.now();
@@ -192,7 +206,7 @@ function notaDe(t){
  if(t.compras>=6)n+=2;
  if(t.tx>=15)n+=1;
  if(t.volumen>=300&&t.volumen<t.mcUsd*0.5)n+=2;
- if(t.compras>0&&t.ventas<t.compras)n+=1;
+ if(t.compras>1&&t.ventas<t.compras)n+=1;
  if(t.compras>0&&t.volCompras/t.compras>=15)n+=1;
  if(t.mcUsd>0&&t.volumen>=t.mcUsd*0.5)n-=2;
  if(edad>15)n-=2;
@@ -208,7 +222,7 @@ function pintar(){
   let chips=t.chips+chipsSocial(t);
   if(t.mcUsd>0&&t.volumen>=t.mcUsd*0.5)
    chips+='<span class="chip malo">VOLUMEN ANORMAL</span>';
-  if(t.ventas>=t.compras&&t.tx>0)
+  if(t.ventas>=t.compras&&t.tx>1)
    chips+='<span class="chip malo">VENTAS DOMINAN</span>';
   const ticket=t.compras?Math.round(t.volCompras/t.compras):0;
   return '<div class="card'+(vencida?' vencida':'')+'"><div class="top">'+
@@ -301,16 +315,18 @@ function conectar(){
    obs++;
    const symRaw=(d.symbol||'').toUpperCase();
    const symbol=/^[A-Z0-9 ._-]+$/.test(symRaw)?symRaw:'TICKER NO LEGIBLE';
-   const buySol=Number(d.solAmount||0);
+   const buySol=Number(d.solAmount||0),buyUsd=buySol*solUsd;
    const t={nombre:d.name||'Sin nombre',symbol:symbol,
-    mcUsd:mcUsd,buy:buySol>0?'$'+(buySol*solUsd).toFixed(0):'sin dato',
+    mcUsd:mcUsd,buy:buySol>0?'$'+buyUsd.toFixed(0):'sin dato',
     mint:mint,nacio:Date.now(),chips:lectura.chips,devNuevo:lectura.devNuevo,
-    redes:{},fuentes:0,dexOk:false,imagen:'',
-    tx:0,volumen:0,volCompras:0,compras:0,ventas:0};
+    redes:{},fuentes:0,dexOk:false,metaOk:false,pumpOk:false,imagen:'',
+    tx:buySol>0?1:0,volumen:buyUsd,volCompras:buyUsd,
+    compras:buySol>0?1:0,ventas:0};
    tokens.unshift(t);tokens=tokens.slice(0,10);
    ws.send(JSON.stringify({method:'subscribeTokenTrade',keys:[mint]}));
    cargarMeta(t,d.uri);
-   setTimeout(function(){seguirDex(t)},4000);
+   cargarPump(t);
+   setTimeout(function(){cargarPump(t);seguirDex(t)},4000);
    blips.push({a:h/1000*6.283,r:28+(h%70),s:9,color:'#ffc400'});
    blips=blips.slice(-60);
    if(navigator.vibrate)navigator.vibrate(80);
@@ -339,7 +355,7 @@ function escanear(){
  precioSol();
  if(!activo){activar();return}
  if(!ws)conectar();
- tokens.forEach(seguirDex);
+ tokens.forEach(function(t){seguirDex(t);cargarPump(t)});
  resumenPintar();
 }
 resumenPintar();
