@@ -17,23 +17,25 @@ h1{margin:0;font-size:29px;line-height:1;white-space:nowrap}h2{margin:4px 0;colo
 #scan{background:#22e05e;color:#000}
 .resumen{margin:14px 2px;color:#c8f7d4;font-weight:700;line-height:1.4}
 .card{border:2px solid #ffc400;border-left:10px solid #ffc400;border-radius:18px;padding:16px;margin:14px 0;background:#052b12}
-.top{display:flex;align-items:center;gap:9px;min-width:0}
-.dot{width:22px;height:22px;flex:0 0 22px;border-radius:50%;background:#ffc400;box-shadow:0 0 16px #ffc400}
-.ticker{font-size:26px;font-weight:900;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.etiqueta{color:#ffc400;font-weight:900;font-size:14px}
+.top{display:flex;align-items:center;gap:10px;min-width:0}
+.foto{width:54px;height:54px;flex:0 0 54px;border-radius:14px;object-fit:cover;background:#0a2e16;border:2px solid #2ee66b}
+.nombre{font-size:21px;font-weight:900;line-height:1.15;overflow:hidden}
+.ticker{font-size:15px;color:#7dff9e;font-weight:800}
+.etiqueta{color:#ffc400;font-weight:900;font-size:13px}
 .score{margin-left:auto;flex:0 0 auto;font-size:28px;font-weight:900}
 .bars{display:flex;gap:6px;margin:14px 0}.bar{height:14px;flex:1;border-radius:8px;background:#173d24}.bar.on{background:#ffc400}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:18px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:17px}
 .chips{margin-top:12px;display:flex;flex-wrap:wrap;gap:8px}
 .chip{border:1px solid #2ee66b;color:#7dff9e;border-radius:999px;padding:6px 10px;font-weight:800;font-size:14px}
 .chip.malo{border-color:#ff3b30;color:#ff8a80}
+.chip.tema{border-color:#ffc400;color:#ffd94d}
 .nota{margin-top:12px;color:#c8f7d4;line-height:1.35}
 .contract{margin-top:12px;background:#000;border:1px solid #315c3d;border-radius:12px;padding:12px;word-break:break-all;font-family:monospace}
 .copy{width:100%;margin-top:12px;background:#22e05e;color:#000}
 .vacio{color:#c8f7d4;padding:18px 4px;font-weight:700}
 </style></head><body><div class="wrap">
 <div class="head"><canvas id="radar" width="224" height="224"></canvas>
-<div><h1>COMANDO 34</h1><h2>V1.8 SOMBRA</h2><div class="sub">FRANCOTIRADOR</div></div></div>
+<div><h1>COMANDO 34</h1><h2>V1.9 SOMBRA</h2><div class="sub">FRANCOTIRADOR</div></div></div>
 <div class="estado" id="estado">Radar detenido. Toca ACTIVAR RADAR.</div>
 <div class="row"><button id="btn" onclick="alternar()">ACTIVAR RADAR</button>
 <button id="scan" onclick="escanear()">ESCANEAR<br>AHORA</button></div>
@@ -43,10 +45,22 @@ h1{margin:0;font-size:29px;line-height:1;white-space:nowrap}h2{margin:4px 0;colo
 <script>
 let ws=null,activo=false,total=0,obs=0,desc=0,angulo=0,tokens=[],blips=[],
 vistos={},devs={},palabras={},solUsd=0,ultimoMotivo='',ultimoDato=0,
-descPump=0,descMc=0;
+descPump=0,descMc=0,ultimoPintar=0;
 const btn=document.getElementById('btn'),estado=document.getElementById('estado'),
 resumen=document.getElementById('resumen'),lista=document.getElementById('lista'),
 cv=document.getElementById('radar'),ctx=cv.getContext('2d');
+const TEMAS=[
+ ['IA',['AI','AGENT','GPT','BOT','NEURAL','ROBOT']],
+ ['POLÍTICA',['【entity-TRUMP¦canonical_name=TRUMP】','MAGA','【entity-BIDEN¦canonical_name=BIDEN】','【entity-MILEI¦canonical_name=MILEI】','PRESIDENT','ELECTION']],
+ ['【entity-ELON¦canonical_name=Elon Musk】/X',['【entity-ELON¦canonical_name=Elon Musk】','【entity-MUSK¦canonical_name=Elon Musk】','【entity-TESLA¦canonical_name=TESLA】','【entity-SPACEX¦canonical_name=SPACEX】','GROK']],
+ ['GATO',['CAT','GATO','MEOW','KITTY','NEKO']],
+ ['PERRO',['DOG','PERRO','SHIB','DOGE','PUPPY','BONK']],
+ ['RANA',['PEPE','FROG','RANA','TOAD']],
+ ['NAVIDAD',['SANTA','XMAS','CHRISTMAS','NAVIDAD','GRINCH']],
+ ['DEPORTE',['CRICKET','FOOTBALL','SOCCER','【entity-NBA¦canonical_name=NBA】','【entity-NFL¦canonical_name=NFL】','GOAL','TOP']],
+ ['DINERO',['MOON','RICH','MILLION','GOLD','MONEY','PUMP']],
+ ['MEME',['WOJAK','CHAD','BASED','SIGMA','GIGACHAD']]
+];
 
 function precioSol(){
  fetch('https://api.binance.com/api/v3/ticker/price?symbol=SOLUSDT')
@@ -119,22 +133,39 @@ function resumenPintar(){
  '<br>Descartes: no-pump '+descPump+' · MC fuera '+descMc+
  (ultimoMotivo?' · Último: '+esc(ultimoMotivo):'');
 }
+function notaDe(t){
+ let n=2;
+ if(t.compradores>=6)n++;
+ if(t.tx>=15)n++;
+ if(t.volumen>=300)n++;
+ return n;
+}
 function pintar(){
  if(!tokens.length){lista.innerHTML='<div class="vacio">Escuchando nacimientos Pump.fun…</div>';return}
  lista.innerHTML=tokens.map(function(t){
-  let bars='',on=Math.round(t.nota/10*4);
+  const nota=notaDe(t);
+  let bars='',on=Math.round(nota/10*4);
   for(let i=0;i<4;i++)bars+='<div class="bar '+(i<on?'on':'')+'"></div>';
-  return '<div class="card"><div class="top"><div class="dot"></div>'+
-  '<div class="ticker">'+esc(t.symbol)+'</div><div class="etiqueta">OBSERVACIÓN</div>'+
-  '<div class="score">'+t.nota+'<small>/10</small></div></div>'+
+  const edad=Math.floor((Date.now()-t.nacio)/1000);
+  return '<div class="card"><div class="top">'+
+  (t.imagen?'<img class="foto" src="'+esc(t.imagen)+'" alt="">':'<div class="foto"></div>')+
+  '<div class="nombre">'+esc(t.nombre)+'<div class="ticker">'+esc(t.symbol)+
+  ' · <span class="etiqueta">OBSERVACIÓN</span></div></div>'+
+  '<div class="score">'+nota+'<small>/10</small></div></div>'+
   '<div class="bars">'+bars+'</div><div class="grid">'+
-  '<div>MC <b>'+t.mc+'</b></div><div>Edad <b class="edad" data-nacio="'+t.nacio+'">0s</b></div>'+
-  '<div>Compra inicial <b>'+t.buy+'</b></div><div>Red <b>Solana</b></div></div>'+
+  '<div>MC <b>$'+(t.mcUsd/1000).toFixed(2)+'K</b></div>'+
+  '<div>Edad <b class="edad" data-nacio="'+t.nacio+'">'+(edad<=15?edad+'s':'vencida '+edad+'s')+'</b></div>'+
+  '<div>Compra inicial <b>'+t.buy+'</b></div><div>TX <b>'+t.tx+'</b></div>'+
+  '<div>Compradores <b>'+t.compradores+'</b></div><div>Volumen <b>$'+t.volumen.toFixed(0)+'</b></div></div>'+
   (t.chips?'<div class="chips">'+t.chips+'</div>':'')+
-  '<div class="nota">'+esc(t.motivo)+' Dato faltante: titulares, TX, volumen, top, sniper, bundle, % dev, TOFFEE/SEO. Dato faltante = 0.</div>'+
+  '<div class="nota">Dato faltante: top, sniper, bundle, % dev, TOFFEE/SEO. Dato faltante = 0.</div>'+
   '<div class="contract">'+esc(t.mint)+'</div>'+
   '<button class="copy" onclick="copiar(\''+t.mint+'\',this)">COPIAR CONTRATO</button></div>';
  }).join('');
+}
+function pintarSuave(){
+ const ahora=Date.now();
+ if(ahora-ultimoPintar>1000){ultimoPintar=ahora;pintar()}
 }
 function copiar(txt,el){
  if(navigator.clipboard)navigator.clipboard.writeText(txt);
@@ -148,6 +179,10 @@ function lecturaPrincipio(d){
   else if(devs[dev]===2)chips+='<span class="chip">DEV 2ª VEZ</span>';
   else chips+='<span class="chip">DEV NUEVO</span>';}
  const texto=((d.name||'')+' '+(d.symbol||'')).toUpperCase();
+ TEMAS.forEach(function(par){
+  if(par[1].some(function(k){return texto.indexOf(k)>=0}))
+   chips+='<span class="chip tema">TEMA: '+par[0]+'</span>';
+ });
  let caliente='';
  texto.split(/[^A-Z0-9]+/).forEach(function(p){
   if(p.length>=3){palabras[p]=(palabras[p]||0)+1;
@@ -160,16 +195,36 @@ function lecturaPrincipio(d){
  if(d.telegram)chips+='<span class="chip">CON TELEGRAM</span>';
  return chips;
 }
+function cargarImagen(t,uri){
+ if(!uri)return;
+ fetch(uri).then(r=>r.json()).then(function(m){
+  if(m&&m.image){t.imagen=m.image;pintarSuave()}
+ }).catch(()=>{});
+}
 function conectar(){
  ws=new WebSocket('wss://pumpportal.fun/api/data');
  ws.onopen=function(){
   ws.send(JSON.stringify({method:'subscribeNewToken'}));
+  const mints=tokens.map(t=>t.mint);
+  if(mints.length)ws.send(JSON.stringify({method:'subscribeTokenTrade',keys:mints}));
   ultimoDato=Date.now();
  };
  ws.onmessage=function(ev){
   try{
    const d=JSON.parse(ev.data),mint=d.mint||'';
-   if(!mint||vistos[mint])return;vistos[mint]=1;total++;ultimoDato=Date.now();
+   if(!mint)return;
+   if(d.txType){
+    const t=tokens.find(x=>x.mint===mint);
+    if(!t)return;
+    t.tx++;
+    t.volumen+=Number(d.solAmount||0)*solUsd;
+    if(d.txType==='buy'&&d.traderPublicKey&&!t.wallets[d.traderPublicKey]){
+     t.wallets[d.traderPublicKey]=1;t.compradores++;
+    }
+    if(d.marketCapSol&&solUsd)t.mcUsd=Number(d.marketCapSol)*solUsd;
+    pintarSuave();return;
+   }
+   if(vistos[mint])return;vistos[mint]=1;total++;ultimoDato=Date.now();
    let h=0;for(let i=0;i<mint.length;i++)h=(h*31+mint.charCodeAt(i))%1000;
    const chips=lecturaPrincipio(d);
    if(!mint.endsWith('pump')){
@@ -185,12 +240,15 @@ function conectar(){
     blips=blips.slice(-60);resumenPintar();return;
    }
    obs++;
-   tokens.unshift({symbol:(d.symbol||'SIN TICKER').toUpperCase(),
-    mc:'$'+(mcUsd/1000).toFixed(2)+'K',
-    buy:'$'+(Number(d.solAmount||0)*solUsd).toFixed(0),
-    mint:mint,nota:2,nacio:Date.now(),chips:chips,
-    motivo:'MC dentro de rango $1.2K-$15K.'});
-   tokens=tokens.slice(0,10);
+   const t={nombre:d.name||'Sin nombre',
+    symbol:(d.symbol||'SIN TICKER').toUpperCase(),
+    mcUsd:mcUsd,buy:'$'+(Number(d.solAmount||0)*solUsd).toFixed(0),
+    mint:mint,nacio:Date.now(),chips:chips,imagen:'',
+    tx:0,volumen:0,compradores:0,wallets:{}};
+   tokens.unshift(t);tokens=tokens.slice(0,10);
+   cargarImagen(t,d.uri);
+   if(ws&&ws.readyState===1)
+    ws.send(JSON.stringify({method:'subscribeTokenTrade',keys:[mint]}));
    blips.push({a:h/1000*6.283,r:28+(h%70),s:9,color:'#ffc400'});
    blips=blips.slice(-60);
    if(navigator.vibrate)navigator.vibrate(80);
