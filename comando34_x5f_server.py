@@ -35,7 +35,7 @@ h1{margin:0;font-size:29px;line-height:1;white-space:nowrap}h2{margin:4px 0;colo
 .vacio{color:#c8f7d4;padding:18px 4px;font-weight:700}
 </style></head><body><div class="wrap">
 <div class="head"><canvas id="radar" width="224" height="224"></canvas>
-<div><h1>COMANDO 34</h1><h2>V1.9 SOMBRA</h2><div class="sub">FRANCOTIRADOR</div></div></div>
+<div><h1>COMANDO 34</h1><h2>V1.9.1 SOMBRA</h2><div class="sub">FRANCOTIRADOR</div></div></div>
 <div class="estado" id="estado">Radar detenido. Toca ACTIVAR RADAR.</div>
 <div class="row"><button id="btn" onclick="alternar()">ACTIVAR RADAR</button>
 <button id="scan" onclick="escanear()">ESCANEAR<br>AHORA</button></div>
@@ -51,23 +51,21 @@ resumen=document.getElementById('resumen'),lista=document.getElementById('lista'
 cv=document.getElementById('radar'),ctx=cv.getContext('2d');
 const TEMAS=[
  ['IA',['AI','AGENT','GPT','BOT','NEURAL','ROBOT']],
- ['POLÍTICA',['【entity-TRUMP¦canonical_name=TRUMP】','MAGA','【entity-BIDEN¦canonical_name=BIDEN】','【entity-MILEI¦canonical_name=MILEI】','PRESIDENT','ELECTION']],
- ['【entity-ELON¦canonical_name=Elon Musk】/X',['【entity-ELON¦canonical_name=Elon Musk】','【entity-MUSK¦canonical_name=Elon Musk】','【entity-TESLA¦canonical_name=TESLA】','【entity-SPACEX¦canonical_name=SPACEX】','GROK']],
+ ['POLÍTICA',[' TRUMP','MAGA',' BIDEN',' MILEI','PRESIDENT','ELECTION']],
+ [' ELON/X',[' ELON',' MUSK',' TESLA',' SPACEX','GROK']],
  ['GATO',['CAT','GATO','MEOW','KITTY','NEKO']],
  ['PERRO',['DOG','PERRO','SHIB','DOGE','PUPPY','BONK']],
  ['RANA',['PEPE','FROG','RANA','TOAD']],
  ['NAVIDAD',['SANTA','XMAS','CHRISTMAS','NAVIDAD','GRINCH']],
- ['DEPORTE',['CRICKET','FOOTBALL','SOCCER','【entity-NBA¦canonical_name=NBA】','【entity-NFL¦canonical_name=NFL】','GOAL','TOP']],
+ ['DEPORTE',['CRICKET','FOOTBALL','SOCCER',' NBA',' NFL','GOAL','TOP']],
  ['DINERO',['MOON','RICH','MILLION','GOLD','MONEY','PUMP']],
  ['MEME',['WOJAK','CHAD','BASED','SIGMA','GIGACHAD']]
 ];
-
 function precioSol(){
  fetch('https://api.binance.com/api/v3/ticker/price?symbol=SOLUSDT')
  .then(r=>r.json()).then(d=>{solUsd=Number(d.price||solUsd)}).catch(()=>{});
 }
 precioSol();setInterval(precioSol,30000);
-
 setInterval(function(){
  document.querySelectorAll('.edad').forEach(function(el){
   const s=Math.floor((Date.now()-Number(el.dataset.nacio))/1000);
@@ -83,10 +81,8 @@ setInterval(function(){
  }
  resumenPintar();
 },1000);
-
 function esc(t){return String(t).replace(/[&<>"']/g,function(c){
  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
-
 function pintarRadar(){
  const c=112;ctx.clearRect(0,0,224,224);
  const g=ctx.createRadialGradient(c,c,8,c,c,108);
@@ -125,7 +121,6 @@ function pintarRadar(){
  requestAnimationFrame(pintarRadar);
 }
 pintarRadar();
-
 function resumenPintar(){
  resumen.innerHTML='Nacidos '+total+' · Verdes 0 · Observación '+obs+
  ' · Descartados '+desc+'<br>'+new Date().toLocaleTimeString()+
@@ -213,7 +208,7 @@ function conectar(){
   try{
    const d=JSON.parse(ev.data),mint=d.mint||'';
    if(!mint)return;
-   if(d.txType){
+   if(d.txType==='buy'||d.txType==='sell'){
     const t=tokens.find(x=>x.mint===mint);
     if(!t)return;
     t.tx++;
