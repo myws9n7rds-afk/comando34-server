@@ -33,7 +33,7 @@ h1{margin:0;font-size:29px;line-height:1;white-space:nowrap}h2{margin:4px 0;colo
 .vacio{color:#c8f7d4;padding:18px 4px;font-weight:700}
 </style></head><body><div class="wrap">
 <div class="head"><canvas id="radar" width="224" height="224"></canvas>
-<div><h1>COMANDO 34</h1><h2>V1.6 SOMBRA</h2><div class="sub">FRANCOTIRADOR</div></div></div>
+<div><h1>COMANDO 34</h1><h2>V1.8 SOMBRA</h2><div class="sub">FRANCOTIRADOR</div></div></div>
 <div class="estado" id="estado">Radar detenido. Toca ACTIVAR RADAR.</div>
 <div class="row"><button id="btn" onclick="alternar()">ACTIVAR RADAR</button>
 <button id="scan" onclick="escanear()">ESCANEAR<br>AHORA</button></div>
@@ -42,7 +42,8 @@ h1{margin:0;font-size:29px;line-height:1;white-space:nowrap}h2{margin:4px 0;colo
 </div>
 <script>
 let ws=null,activo=false,total=0,obs=0,desc=0,angulo=0,tokens=[],blips=[],
-vistos={},devs={},palabras={},solUsd=0,ultimoMotivo='',ultimoDato=0;
+vistos={},devs={},palabras={},solUsd=0,ultimoMotivo='',ultimoDato=0,
+descPump=0,descMc=0;
 const btn=document.getElementById('btn'),estado=document.getElementById('estado'),
 resumen=document.getElementById('resumen'),lista=document.getElementById('lista'),
 cv=document.getElementById('radar'),ctx=cv.getContext('2d');
@@ -58,8 +59,15 @@ setInterval(function(){
   const s=Math.floor((Date.now()-Number(el.dataset.nacio))/1000);
   el.textContent=s<=15?s+'s':'vencida '+s+'s';
  });
- if(activo&&ultimoDato&&Date.now()-ultimoDato>30000)
-  estado.textContent='🔴 KILL SWITCH: fuente callada hace '+Math.floor((Date.now()-ultimoDato)/1000)+'s';
+ if(activo){
+  const hace=ultimoDato?Math.floor((Date.now()-ultimoDato)/1000):0;
+  if(ultimoDato&&hace>30)
+   estado.textContent='🔴 KILL SWITCH: fuente callada hace '+hace+'s · '+new Date().toLocaleTimeString();
+  else
+   estado.textContent='🟢 EN VIVO '+new Date().toLocaleTimeString()+
+   (ultimoDato?' · último nacimiento hace '+hace+'s':' · conectando…');
+ }
+ resumenPintar();
 },1000);
 
 function esc(t){return String(t).replace(/[&<>"']/g,function(c){
@@ -67,34 +75,39 @@ function esc(t){return String(t).replace(/[&<>"']/g,function(c){
 
 function pintarRadar(){
  const c=112;ctx.clearRect(0,0,224,224);
- ctx.fillStyle='#021a0a';ctx.beginPath();ctx.arc(c,c,108,0,6.283);ctx.fill();
+ const g=ctx.createRadialGradient(c,c,8,c,c,108);
+ g.addColorStop(0,'#0a4d22');g.addColorStop(.55,'#043314');g.addColorStop(1,'#010d05');
+ ctx.fillStyle=g;ctx.beginPath();ctx.arc(c,c,108,0,6.283);ctx.fill();
  if(activo){
-  angulo+=0.04;
-  for(let i=0;i<28;i++){
-   ctx.fillStyle='rgba(46,230,107,'+(0.16*(1-i/28))+')';
+  angulo+=0.045;
+  for(let i=0;i<40;i++){
+   ctx.fillStyle='rgba(46,230,107,'+(0.55*Math.pow(1-i/40,1.6))+')';
    ctx.beginPath();ctx.moveTo(c,c);
-   ctx.arc(c,c,104,angulo-(i+1)*0.035,angulo-i*0.035);ctx.closePath();ctx.fill();
+   ctx.arc(c,c,104,angulo-(i+1)*0.04,angulo-i*0.04);ctx.closePath();ctx.fill();
   }
  }
- ctx.strokeStyle='#2ee66b';ctx.lineWidth=2;ctx.shadowColor='#2ee66b';ctx.shadowBlur=7;
+ ctx.strokeStyle='#2ee66b';ctx.lineWidth=4;ctx.shadowColor='#2ee66b';ctx.shadowBlur=18;
  [34,68,104].forEach(r=>{ctx.beginPath();ctx.arc(c,c,r,0,6.283);ctx.stroke()});
- ctx.shadowBlur=0;ctx.strokeStyle='rgba(46,230,107,.55)';
+ ctx.shadowBlur=0;ctx.strokeStyle='rgba(125,255,158,.75)';ctx.lineWidth=2;
  ctx.beginPath();ctx.moveTo(c,8);ctx.lineTo(c,216);ctx.moveTo(8,c);ctx.lineTo(216,c);ctx.stroke();
  if(activo){
-  ctx.strokeStyle='#a8ffc0';ctx.lineWidth=4;ctx.shadowColor='#2ee66b';ctx.shadowBlur=14;
+  ctx.strokeStyle='#eaffef';ctx.lineWidth=6;ctx.lineCap='round';
+  ctx.shadowColor='#2ee66b';ctx.shadowBlur=24;
   ctx.beginPath();ctx.moveTo(c,c);
   ctx.lineTo(c+104*Math.cos(angulo),c+104*Math.sin(angulo));ctx.stroke();ctx.shadowBlur=0;
  }
  blips.forEach(b=>{
   const x=c+b.r*Math.cos(b.a),y=c+b.r*Math.sin(b.a);
   let dif=(angulo-b.a)%6.283;if(dif<0)dif+=6.283;
-  ctx.globalAlpha=activo?Math.max(.35,1-dif/6.283):.8;
-  ctx.fillStyle=b.color;ctx.shadowColor=b.color;ctx.shadowBlur=16;
+  ctx.globalAlpha=activo?Math.max(.45,1-dif/6.283):.9;
+  ctx.strokeStyle=b.color;ctx.lineWidth=3;ctx.shadowColor=b.color;ctx.shadowBlur=20;
+  ctx.beginPath();ctx.arc(x,y,b.s+6,0,6.283);ctx.stroke();
+  ctx.fillStyle=b.color;
   ctx.beginPath();ctx.arc(x,y,b.s,0,6.283);ctx.fill();
   ctx.shadowBlur=0;ctx.globalAlpha=1;
  });
- ctx.fillStyle='#2ee66b';ctx.shadowColor='#2ee66b';ctx.shadowBlur=12;
- ctx.beginPath();ctx.arc(c,c,5,0,6.283);ctx.fill();ctx.shadowBlur=0;
+ ctx.fillStyle='#eaffef';ctx.shadowColor='#2ee66b';ctx.shadowBlur=20;
+ ctx.beginPath();ctx.arc(c,c,7,0,6.283);ctx.fill();ctx.shadowBlur=0;
  requestAnimationFrame(pintarRadar);
 }
 pintarRadar();
@@ -103,7 +116,8 @@ function resumenPintar(){
  resumen.innerHTML='Nacidos '+total+' · Verdes 0 · Observación '+obs+
  ' · Descartados '+desc+'<br>'+new Date().toLocaleTimeString()+
  (solUsd?' · SOL $'+solUsd.toFixed(2):'')+
- (ultimoMotivo?' · Último descarte: '+esc(ultimoMotivo):'');
+ '<br>Descartes: no-pump '+descPump+' · MC fuera '+descMc+
+ (ultimoMotivo?' · Último: '+esc(ultimoMotivo):'');
 }
 function pintar(){
  if(!tokens.length){lista.innerHTML='<div class="vacio">Escuchando nacimientos Pump.fun…</div>';return}
@@ -151,7 +165,6 @@ function conectar(){
  ws.onopen=function(){
   ws.send(JSON.stringify({method:'subscribeNewToken'}));
   ultimoDato=Date.now();
-  estado.textContent='🟢 EN VIVO: escuchando nacimientos Pump.fun';
  };
  ws.onmessage=function(ev){
   try{
@@ -160,14 +173,15 @@ function conectar(){
    let h=0;for(let i=0;i<mint.length;i++)h=(h*31+mint.charCodeAt(i))%1000;
    const chips=lecturaPrincipio(d);
    if(!mint.endsWith('pump')){
-    desc++;ultimoMotivo='contrato no termina en pump';
-    blips.push({a:h/1000*6.283,r:28+(h%70),s:4,color:'#ff8a00'});
+    desc++;descPump++;ultimoMotivo='contrato no termina en pump';
+    blips.push({a:h/1000*6.283,r:28+(h%70),s:6,color:'#ff8a00'});
     blips=blips.slice(-60);resumenPintar();return;
    }
    const mcSol=Number(d.marketCapSol||0),mcUsd=solUsd?mcSol*solUsd:0;
-   if(!solUsd||mcUsd<3000||mcUsd>15000){
-    desc++;ultimoMotivo=!solUsd?'sin precio SOL en vivo':'MC fuera de rango $3K-$15K';
-    blips.push({a:h/1000*6.283,r:28+(h%70),s:5,color:'#ff3b30'});
+   if(!solUsd||mcUsd<1200||mcUsd>15000){
+    desc++;descMc++;
+    ultimoMotivo=!solUsd?'sin precio SOL en vivo':'MC $'+(mcUsd/1000).toFixed(2)+'K fuera de $1.2K-$15K';
+    blips.push({a:h/1000*6.283,r:28+(h%70),s:7,color:'#ff3b30'});
     blips=blips.slice(-60);resumenPintar();return;
    }
    obs++;
@@ -175,11 +189,10 @@ function conectar(){
     mc:'$'+(mcUsd/1000).toFixed(2)+'K',
     buy:'$'+(Number(d.solAmount||0)*solUsd).toFixed(0),
     mint:mint,nota:2,nacio:Date.now(),chips:chips,
-    motivo:'MC dentro de rango $3K-$15K.'});
+    motivo:'MC dentro de rango $1.2K-$15K.'});
    tokens=tokens.slice(0,10);
-   blips.push({a:h/1000*6.283,r:28+(h%70),s:7,color:'#ffc400'});
+   blips.push({a:h/1000*6.283,r:28+(h%70),s:9,color:'#ffc400'});
    blips=blips.slice(-60);
-   estado.textContent='🟢 EN VIVO: nacimiento en observación '+new Date().toLocaleTimeString();
    if(navigator.vibrate)navigator.vibrate(80);
    pintar();resumenPintar();
   }catch(e){}
@@ -187,16 +200,12 @@ function conectar(){
  ws.onerror=function(){try{ws.close()}catch(e){}};
  ws.onclose=function(){
   ws=null;
-  if(activo){
-   estado.textContent='🟡 Reconectando con la fuente…';
-   setTimeout(function(){if(activo&&!ws)conectar()},2000);
-  }
+  if(activo)setTimeout(function(){if(activo&&!ws)conectar()},2000);
  };
 }
 function activar(){
- if(activo)return;activo=true;
+ if(activo)return;activo=true;ultimoDato=0;
  btn.classList.add('activo');btn.textContent='DESACTIVAR';
- estado.textContent='🟢 RADAR ACTIVO: conectando con Pump.fun…';
  pintar();resumenPintar();conectar();
 }
 function detener(){
@@ -210,7 +219,6 @@ function escanear(){
  precioSol();
  if(!activo){activar();return}
  if(!ws)conectar();
- estado.textContent='🟢 EN VIVO: escaneo refrescado '+new Date().toLocaleTimeString();
  resumenPintar();
 }
 resumenPintar();
