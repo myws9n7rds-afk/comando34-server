@@ -1,102 +1,124 @@
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-PAGE = """<!doctype html><html lang="es"><head><meta charset="utf-8">
+PAGE = r"""<!doctype html><html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>COMANDO 34 FRANCOTIRADOR</title>
-<style>body{background:#031007;color:#eafff0;font-family:Arial;margin:16px}
-h1{font-size:30px}.g{color:#35e065}button{background:#35e065;border:0;border-radius:14px;
-padding:16px 20px;font-size:20px;font-weight:900;margin:6px 6px 6px 0;color:#031007}
-.card{border:2px solid #35e065;border-radius:16px;padding:16px;margin:14px 0;background:#062b12}
-li{font-size:19px;margin:8px 0}pre{white-space:pre-wrap;font-size:16px;word-break:break-all}
-canvas{display:block;margin:0 auto;max-width:100%}
-.bar{height:18px;background:#0a3d1a;border-radius:9px;overflow:hidden;margin:6px 0}
-.fill{height:100%} .tok{border-top:1px solid #35e065;padding:10px 0}
-.copy{padding:8px 14px;font-size:15px}</style></head><body>
-<h1>COMANDO 34 <span class="g">FRANCOTIRADOR</span></h1>
-<h2>V1.2 SOMBRA</h2>
-<button onclick="activar()">ACTIVAR RADAR</button>
-<button onclick="detener()">DETENER</button>
-<div class="card"><h2>RADAR EN VIVO</h2>
-<canvas id="radar" width="340" height="340"></canvas>
-<pre id="out">Radar detenido. Toca ACTIVAR RADAR.</pre></div>
-<div class="card"><h2>NACIMIENTOS E INTENSIDAD</h2><div id="births">Sin nacimientos todavia.</div></div>
-<div class="card"><h2>UMBRALES EXACTOS</h2><ul>
-<li>Edad: <b>0-15s</b></li><li>MC: <b>$3K-$15K</b></li>
-<li>Titulares minimo: <b>6</b> y subiendo</li><li>TX minimo: <b>15</b></li>
-<li>Ticket promedio minimo: <b>$15</b></li><li>Volumen real minimo: <b>$300</b> y menor a <b>50%</b> del MC</li>
-<li>Top maximo: <b>25%</b></li><li>Sniper maximo: <b>15%</b></li>
-<li>Bundle maximo: <b>10%</b></li><li>Dev maximo: <b>5%</b></li>
-<li>TOFFEE/SEO: prioridad <b>1</b></li><li>Prueba: <b>$5</b>, modo sombra</li></ul></div>
-<div class="card"><h2>VEREDICTO</h2><p>Intensidad visual no es puntaje. Sin datos completos no hay lider 10/10.</p></div>
+<title>COMANDO 34</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#000;color:#eaffef;font-family:Arial,sans-serif;padding:14px}
+.wrap{max-width:560px;margin:auto;background:#021207;border:1px solid #123d1e;border-radius:22px;padding:16px}
+.head{display:flex;gap:14px;align-items:center;border-bottom:1px solid #164d27;padding-bottom:14px}
+canvas{width:112px;height:112px;flex:0 0 112px}
+h1{margin:0;font-size:34px;line-height:1}h2{margin:4px 0;color:#2ee66b;font-size:30px}
+.sub{color:#ffc400;font-weight:800;letter-spacing:3px}
+.estado{margin:16px 0;border:2px solid #2ee66b;border-radius:14px;padding:14px;background:#052b12;font-weight:700;font-size:18px}
+.row{display:flex;gap:12px}button{flex:1;border:0;border-radius:16px;padding:18px 8px;font-size:20px;font-weight:900;cursor:pointer}
+#btn{background:#22e05e;color:#000}#btn.activo{background:#ff3b30;color:#fff}
+#scan{background:#22e05e;color:#000}
+.resumen{margin:14px 2px;color:#c8f7d4;font-weight:700}
+.card{border:2px solid #ffc400;border-left:10px solid #ffc400;border-radius:18px;padding:16px;margin:14px 0;background:#052b12}
+.top{display:flex;align-items:center;gap:10px}.dot{width:24px;height:24px;border-radius:50%;background:#ffc400;box-shadow:0 0 18px #ffc400}
+.ticker{font-size:30px;font-weight:900}.amarillo{color:#ffc400;font-weight:900}.score{margin-left:auto;font-size:32px;font-weight:900}
+.bars{display:flex;gap:6px;margin:14px 0}.bar{height:14px;flex:1;border-radius:8px;background:#173d24}.bar.on{background:#ffc400}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:18px}.grid b{color:#fff}
+.nota{margin-top:12px;color:#c8f7d4;line-height:1.35}
+.contract{margin-top:12px;background:#000;border:1px solid #315c3d;border-radius:12px;padding:12px;word-break:break-all;font-family:monospace}
+.copy{width:100%;margin-top:12px;background:#22e05e;color:#000}
+.vacio{color:#c8f7d4;padding:18px 4px;font-weight:700}
+</style></head><body><div class="wrap">
+<div class="head"><canvas id="radar" width="224" height="224"></canvas>
+<div><h1>COMANDO 34</h1><h2>V1.3 SOMBRA</h2><div class="sub">FRANCOTIRADOR</div></div></div>
+<div class="estado" id="estado">Radar detenido. Toca ACTIVAR RADAR.</div>
+<div class="row"><button id="btn" onclick="alternar()">ACTIVAR RADAR</button>
+<button id="scan" onclick="alternar(true)">ESCANEAR<br>AHORA</button></div>
+<div class="resumen" id="resumen">Nacidos 0 · Verdes 0 · Observación 0 · Descartados 0</div>
+<div id="lista"><div class="vacio">Sin nacimientos todavía.</div></div>
+</div>
 <script>
-let ws=null,total=0,seen={},tokens=[],blips=[],angle=0;
-const cv=document.getElementById('radar'),ctx=cv.getContext('2d');
-function draw(){
- ctx.fillStyle='#021207';ctx.fillRect(0,0,340,340);
- ctx.strokeStyle='#35e065';ctx.lineWidth=2;
- [55,105,155].forEach(function(r){ctx.beginPath();ctx.arc(170,170,r,0,7);ctx.stroke();});
- ctx.beginPath();ctx.moveTo(170,10);ctx.lineTo(170,330);ctx.moveTo(10,170);ctx.lineTo(330,170);ctx.stroke();
- const grad=ctx.createConicGradient(angle,170,170);
- grad.addColorStop(0,'rgba(53,224,101,0.55)');grad.addColorStop(0.18,'rgba(53,224,101,0)');
- grad.addColorStop(1,'rgba(53,224,101,0)');
- ctx.fillStyle=grad;ctx.beginPath();ctx.arc(170,170,160,0,7);ctx.fill();
- ctx.strokeStyle='#a6ffc0';ctx.beginPath();ctx.moveTo(170,170);
- ctx.lineTo(170+160*Math.cos(angle),170+160*Math.sin(angle));ctx.stroke();
- blips=blips.filter(function(b){return Date.now()-b.t<30000;});
- blips.forEach(function(b){
-  const x=170+b.r*Math.cos(b.a),y=170+b.r*Math.sin(b.a);
-  ctx.fillStyle=b.c;ctx.beginPath();ctx.arc(x,y,6,0,7);ctx.fill();
- });
- angle+=0.03;requestAnimationFrame(draw);
+let ws=null,total=0,obs=0,desc=0,angulo=0,tokens=[],blips=[],vistos={};
+const btn=document.getElementById('btn'),estado=document.getElementById('estado'),
+resumen=document.getElementById('resumen'),lista=document.getElementById('lista'),
+cv=document.getElementById('radar'),ctx=cv.getContext('2d');
+
+function pintarRadar(){
+ const c=112;ctx.clearRect(0,0,224,224);ctx.strokeStyle='#2ee66b';ctx.lineWidth=2;
+ [35,70,105].forEach(r=>{ctx.beginPath();ctx.arc(c,c,r,0,6.283);ctx.stroke()});
+ ctx.beginPath();ctx.moveTo(c,5);ctx.lineTo(c,219);ctx.moveTo(5,c);ctx.lineTo(219,c);ctx.stroke();
+ if(ws){angulo+=0.045;ctx.strokeStyle='#7dff9e';ctx.lineWidth=4;ctx.beginPath();
+ ctx.moveTo(c,c);ctx.lineTo(c+105*Math.cos(angulo),c+105*Math.sin(angulo));ctx.stroke()}
+ blips.forEach(b=>{ctx.fillStyle=b.color;ctx.beginPath();
+ ctx.arc(c+b.r*Math.cos(b.a),c+b.r*Math.sin(b.a),6,0,6.283);ctx.fill()});
+ requestAnimationFrame(pintarRadar);
 }
-draw();
-function intensidad(d){
- const mc=Number(d.marketCapSol||0),buy=Number(d.solAmount||0);
- let v=Math.min(100,Math.round(mc*1.2+buy*18));
- if(v<5)v=5;
- let c='#35e065',n='VERDE';
- if(v>=70){c='#ff4040';n='ROJA';}else if(v>=40){c='#ffd23f';n='AMARILLA';}
- return {v:v,c:c,n:n};
+pintarRadar();
+
+function resumenPintar(){
+ resumen.textContent='Nacidos '+total+' · Verdes 0 · Observación '+obs+
+ ' · Descartados '+desc+' · '+new Date().toLocaleTimeString();
 }
-function render(estado){
- document.getElementById('out').textContent=
- '1. Estado: '+estado+'\\n2. Hora: '+new Date().toLocaleTimeString()+
- '\\n3. Nacidos recibidos: '+total+'\\n4. Lider 10/10: ninguno'+
- '\\n5. Dato faltante: titulares, TX, volumen, top, sniper, bundle, dev';
- const box=document.getElementById('births');
- if(!tokens.length){box.textContent='Sin nacimientos todavia.';return;}
- box.innerHTML=tokens.map(function(t){
-  return '<div class="tok"><b>'+t.hora+' | '+t.symbol+'</b> | '+t.name+'<br>MC: <b>'+t.mc+
-  ' SOL</b> | Intensidad: <b>'+t.n+' '+t.v+'</b>'+
-  '<div class="bar"><div class="fill" style="width:'+t.v+'%;background:'+t.c+'"></div></div>'+
-  '<pre>'+t.mint+'</pre><button class="copy" onclick="copiar(\\''+t.mint+'\\')">COPIAR CONTRATO</button></div>';
+function intensidad(mc){return mc>=25?4:mc>=18?3:mc>=10?2:1}
+function pintar(){
+ if(!tokens.length){lista.innerHTML='<div class="vacio">Escuchando nacimientos Pump.fun…</div>';return}
+ lista.innerHTML=tokens.map(function(t){
+  let bars='';for(let i=0;i<4;i++)bars+='<div class="bar '+(i<t.nivel?'on':'')+'"></div>';
+  return '<div class="card"><div class="top"><div class="dot"></div>'+
+  '<div class="ticker">'+t.symbol+'</div><div class="amarillo">AMARILLO</div>'+
+  '<div class="score">'+(t.nivel+2)+'<small>/10</small></div></div>'+
+  '<div class="bars">'+bars+'</div><div class="grid">'+
+  '<div>MC <b>'+t.mc+' SOL</b></div><div>Edad <b>0-15s</b></div>'+
+  '<div>Compra inicial <b>'+t.buy+' SOL</b></div><div>Red <b>Solana</b></div></div>'+
+  '<div class="nota">Nacimiento en observación. Dato faltante: titulares, TX, volumen, top, sniper, bundle, dev. Sin TOFFEE/SEO confirmado no hay 10/10.</div>'+
+  '<div class="contract">'+t.mint+'</div>'+
+  '<button class="copy" onclick="copiar(\''+t.mint+'\',this)">COPIAR CONTRATO</button></div>';
  }).join('');
 }
-function copiar(m){navigator.clipboard.writeText(m);}
+function copiar(txt,el){
+ if(navigator.clipboard)navigator.clipboard.writeText(txt);
+ el.textContent='CONTRATO COPIADO';setTimeout(()=>el.textContent='COPIAR CONTRATO',1500);
+}
 function activar(){
  if(ws)return;
- render('conectando a nacimientos Pump.fun...');
+ btn.classList.add('activo');btn.textContent='DESACTIVAR';
+ estado.textContent='🟢 RADAR ACTIVO: conectando con Pump.fun…';
+ pintar();resumenPintar();
  ws=new WebSocket('wss://pumpportal.fun/api/data');
- ws.onopen=function(){ws.send(JSON.stringify({method:'subscribeNewToken'}));render('EN VIVO escuchando nacimientos');};
+ ws.onopen=function(){
+  ws.send(JSON.stringify({method:'subscribeNewToken'}));
+  estado.textContent='🟢 EN VIVO: escuchando nacimientos Pump.fun';
+ };
  ws.onmessage=function(ev){
   try{
    const d=JSON.parse(ev.data),mint=d.mint||'';
-   if(!mint.endsWith('pump')||seen[mint])return;
-   seen[mint]=1;total++;
-   const it=intensidad(d);
-   tokens.unshift({hora:new Date().toLocaleTimeString(),symbol:d.symbol||'?',name:d.name||'',
-    mc:Number(d.marketCapSol||0).toFixed(2),mint:mint,v:it.v,c:it.c,n:it.n});
+   if(!mint||vistos[mint])return;vistos[mint]=1;total++;
+   if(!mint.endsWith('pump')){desc++;resumenPintar();return}
+   obs++;
+   const mc=Number(d.marketCapSol||0),nivel=intensidad(mc);
+   tokens.unshift({symbol:(d.symbol||'SIN TICKER').toUpperCase(),
+    mc:mc.toFixed(2),buy:Number(d.solAmount||d.initialBuy||0).toFixed(3),
+    mint:mint,nivel:nivel});
    tokens=tokens.slice(0,10);
    let h=0;for(let i=0;i<mint.length;i++)h=(h*31+mint.charCodeAt(i))%1000;
-   blips.push({a:h/1000*6.28,r:35+(h%115),c:it.c,t:Date.now()});
-   render('EN VIVO escuchando nacimientos');
+   blips.push({a:h/1000*6.283,r:28+(h%72),color:nivel>=3?'#ffc400':'#ff8a00'});
+   blips=blips.slice(-40);
+   estado.textContent='🟢 EN VIVO: nacimiento recibido '+new Date().toLocaleTimeString();
+   if(navigator.vibrate)navigator.vibrate(80);
+   pintar();resumenPintar();
   }catch(e){}
  };
- ws.onerror=function(){render('KILL SWITCH: fuente de nacimientos no responde');};
- ws.onclose=function(){ws=null;render('KILL SWITCH: conexion cerrada, toca ACTIVAR RADAR');};
+ ws.onerror=function(){estado.textContent='🔴 KILL SWITCH: error de conexión con la fuente'};
+ ws.onclose=function(){
+  if(ws){ws=null;btn.classList.remove('activo');btn.textContent='ACTIVAR RADAR';
+  estado.textContent='Radar detenido. Toca ACTIVAR RADAR.'}
+ };
 }
-function detener(){if(ws){ws.close();ws=null;}render('detenido');}
+function detener(){
+ const s=ws;ws=null;
+ btn.classList.remove('activo');btn.textContent='ACTIVAR RADAR';
+ estado.textContent='Radar detenido. Toca ACTIVAR RADAR.';
+ if(s)s.close();
+}
+function alternar(forzar){if(ws&&!forzar)detener();else activar()}
+resumenPintar();
 </script></body></html>"""
 
 class H(BaseHTTPRequestHandler):
