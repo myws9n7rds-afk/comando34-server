@@ -63,7 +63,7 @@ HTML = r"""<!doctype html><html lang="es"><head><meta charset="utf-8">
 <title>COMANDO 34 FRANCOTIRADOR</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#021207;color:#eaffef;font-family:Arial,sans-serif;padding:14px 14px 90px}
-.top{display:flex;gap:14px;align-items:center}.radar{width:92px;height:92px;border:3px solid #19ff6a;border-radius:50%;position:relative;overflow:hidden;background:radial-gradient(circle,#063d18 0 18%,transparent 19%),repeating-radial-gradient(circle,transparent 0 20px,#0a7a33 21px 23px)}
+.top{display:flex;gap:14px;align-items:center}.blip{position:absolute;width:9px;height:9px;border-radius:50%;box-shadow:0 0 12px currentColor;z-index:3}.radar{width:92px;height:92px;border:3px solid #19ff6a;border-radius:50%;position:relative;overflow:hidden;background:radial-gradient(circle,#063d18 0 18%,transparent 19%),repeating-radial-gradient(circle,transparent 0 20px,#0a7a33 21px 23px)}
 .radar:before{content:"";position:absolute;inset:0;background:conic-gradient(from 0deg,rgba(25,255,106,.55),transparent 70deg);animation:spin 2.4s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 h1{margin:0;font-size:34px}.ver{color:#19ff6a;font-size:28px;font-weight:900}.sub{color:#ffb300;letter-spacing:4px;font-weight:900}
@@ -86,7 +86,7 @@ button{border:0;border-radius:16px;padding:18px;font-size:20px;font-weight:900;c
 .miss{color:#ffd9a0;font-size:15px;margin-top:10px;line-height:1.45}.upd{color:#9fe8b5;font-size:14px}
 a{color:#54b9ff}
 </style></head><body>
-<div class="top"><div class="radar"></div><div><h1>COMANDO 34</h1><div class="ver">V2.0 SOMBRA</div><div class="sub">FRANCOTIRADOR</div></div></div>
+<div class="top"><div class="radar" id="radar"></div><div><h1>COMANDO 34</h1><div class="ver">V2.1 SOMBRA</div><div class="sub">FRANCOTIRADOR</div></div></div>
 <div class="live" id="live">⚪ SIN ACTIVAR</div>
 <div class="row"><button id="toggle" class="on">ACTIVAR RADAR</button><button id="scan" class="on">ESCANEAR AHORA</button></div>
 <div class="stats" id="stats"></div>
@@ -137,17 +137,17 @@ function birth(d){
  if(t.dev)t.buyers.add(t.dev);
  tokens.set(mint,t);
  if(ws&&ws.readyState===1)ws.send(JSON.stringify({method:"subscribeTokenTrade",keys:[mint]}));
- makeCard(t);enrich(t);render(t);stats();
+ makeCard(t);let b=document.createElement("div");b.className="blip";let an=Math.random()*6.28,rr=12+Math.random()*30;b.style.left=(42+Math.cos(an)*rr)+"px";b.style.top=(42+Math.sin(an)*rr)+"px";b.style.background="#ffe600";b.style.color="#ffe600";$("radar").appendChild(b);t.blip=b;enrich(t);render(t);stats();
 }
 async function enrich(t){
  try{let m=await(await fetch("/api/meta?uri="+encodeURIComponent(t.uri))).json();
   if(m.ok){t.metaOk=true;t.image=m.image||"";t.twitter=m.twitter||""}}catch(e){}
  render(t);
- for(let i=0;i<6&&!t.dead;i++){
+ for(let i=0;i<20&&!t.dead;i++){
   try{let j=await(await fetch("/api/jup?mint="+t.mint)).json();
    if(j.ok){t.jupOk=true;if(j.holders!=null)t.holders=j.holders;if(j.devMints!=null)t.devMints=j.devMints;
     if(j.devPct!=null)t.devPct=j.devPct;if(j.mcap&&!t.mc)t.mc=j.mcap}}catch(e){}
-  render(t);await new Promise(r=>setTimeout(r,8000));
+  render(t);await new Promise(r=>setTimeout(r,3000));
  }
 }
 function trade(t,d){
@@ -174,7 +174,7 @@ function evaluate(t){
  if(t.twitter)score+=1;else miss.push(t.metaOk?"X no presente":"X sin confirmar");
  if(t.image)score+=0;else miss.push("foto");
  miss.push("top holder","TOFFEE/SEO");
- if(t.mayhem)score-=3;
+ if(t.mc>=3000&&t.mc<=15000)score+=1;if(t.vol>=300)score+=1;if(t.tx>=15)score+=1;if(t.mayhem)score-=3;
  if(drop>=35)score-=3;else if(drop>=20)score-=2;else if(drop>=10)score-=1;
  if(t.sellStreak>=3)score-=3;else if(t.sellStreak===2)score-=1;
  if(t.bundle>=3)score-=2;
@@ -184,7 +184,8 @@ function evaluate(t){
  if(t.holders==null||t.devMints==null)score=Math.min(score,7);
  score=Math.max(0,Math.min(10,Math.round(score)));
  let state=score>=8?"verde":score>=6?"naranja":score>=3?"amarillo":"rojo";
- if(t.mayhem||drop>=40||t.sellStreak>=4||(cold>60&&age>75))state="rojo";
+ if(t.mayhem||drop>=20||t.sellStreak>=2||(cold>15&&age>20)||(t.devPct!=null&&t.devPct>5))state="rojo";
+ if(state==="verde"&&(!t.twitter||t.holders==null||t.tx<15||t.vol<300))state="naranja";
  t.score=score;t.state=state;t.missing=miss;t.drop=drop;t.cold=cold;
  return t;
 }
@@ -205,7 +206,7 @@ function render(t){
    t.devMints<=1?`<span class="chip">DEV NUEVO VERIFICADO</span>`:`<span class="chip ${t.devMints>50?"bad":"warn"}">DEV ${t.devMints} MONEDAS</span>`;
  let xChip=t.twitter?`<span class="chip">X PRESENTE SIN VERIFICAR</span>`:
    `<span class="chip warn">${t.metaOk?"SIN X":"X SIN CONFIRMAR"}</span>`;
- t.el.className="card "+t.state;
+ t.el.className="card "+t.state;if(t.blip){let c={verde:"#19ff6a",naranja:"#ff8c00",amarillo:"#ffe600",rojo:"#ff2b2b"}[t.state];t.blip.style.background=c;t.blip.style.color=c}
  t.el.innerHTML=`
  <div class="head">${t.image?`<img class="pic" src="${t.image}">`:`<div class="pic"></div>`}
  <div><div class="name">${t.name}</div><div class="sym">${t.symbol} · <span class="state">${label}</span></div>
@@ -236,6 +237,7 @@ stats();
 @app.get("/", response_class=HTMLResponse)
 def home():
     return HTML
+
 if __name__ == "__main__":
     import os, uvicorn
     uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
