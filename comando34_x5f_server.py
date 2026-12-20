@@ -1,183 +1,238 @@
-import os,urllib.request,urllib.parse
-from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
-PAGE=r"""<!doctype html><html lang="es"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>COMANDO 34</title>
+
+import json, re, urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse, JSONResponse
+
+app = FastAPI(title="COMANDO 34 FRANCOTIRADOR")
+
+def get_json(url, timeout=4):
+    req = urllib.request.Request(url, headers={"User-Agent":"Mozilla/5.0","Accept":"application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8","ignore"))
+
+@app.get("/api/meta")
+def meta(uri: str = ""):
+    cid = ""
+    m = re.search(r"(?:ipfs://|/ipfs/)([A-Za-z0-9]+)", uri or "")
+    if m: cid = m.group(1)
+    urls = [uri] if uri.startswith("http") else []
+    if cid:
+        urls += [f"https://cf-ipfs.com/ipfs/{cid}", f"https://ipfs.io/ipfs/{cid}",
+                 f"https://dweb.link/ipfs/{cid}", f"https://gateway.pinata.cloud/ipfs/{cid}"]
+    urls = list(dict.fromkeys([u for u in urls if u]))
+    if not urls: return JSONResponse({"ok":False})
+    with ThreadPoolExecutor(max_workers=5) as ex:
+        futs = [ex.submit(get_json, u, 4) for u in urls]
+        for f in as_completed(futs):
+            try:
+                d = f.result()
+                img = d.get("image") or d.get("image_uri") or ""
+                mm = re.search(r"(?:ipfs://|/ipfs/)([A-Za-z0-9]+)", img)
+                if mm: img = f"https://cf-ipfs.com/ipfs/{mm.group(1)}"
+                return {"ok":True,"image":img,"twitter":d.get("twitter") or d.get("x") or "",
+                        "telegram":d.get("telegram") or "","website":d.get("website") or "",
+                        "description":d.get("description") or ""}
+            except Exception:
+                pass
+    return JSONResponse({"ok":False})
+
+@app.get("/api/jup")
+def jup(mint: str = ""):
+    try:
+        d = get_json(f"https://lite-api.jup.ag/tokens/v2/search?query={mint}", 5)
+        t = d[0] if isinstance(d, list) and d else (d if isinstance(d, dict) else {})
+        a = t.get("audit") or {}
+        return {"ok":bool(t),"holders":t.get("holderCount"),"devMints":a.get("devMints"),
+                "devPct":a.get("devBalancePercentage"),"mcap":t.get("mcap"),
+                "liquidity":t.get("liquidity"),"organic":t.get("organicScore")}
+    except Exception:
+        return {"ok":False}
+
+@app.get("/api/sol")
+def sol():
+    try:
+        d = get_json("https://lite-api.jup.ag/price/v3?ids=So11111111111111111111111111111111111111112", 5)
+        v = list(d.values())[0]
+        return {"ok":True,"price":float(v.get("usdPrice") or v.get("price"))}
+    except Exception:
+        return {"ok":False}
+
+HTML = r"""<!doctype html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>COMANDO 34 FRANCOTIRADOR</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#000;color:#eaffef;font-family:Arial;padding:14px}
-.wrap{max-width:560px;margin:auto;background:#021207;border:1px solid #123d1e;border-radius:22px;padding:16px}
-.head{display:flex;gap:12px;align-items:center;border-bottom:1px solid #164d27;padding-bottom:14px}
-canvas{width:112px;height:112px;flex:0 0 112px}h1{margin:0;font-size:29px;white-space:nowrap}
-h2{margin:4px 0;color:#2ee66b;font-size:27px;white-space:nowrap}.sub{color:#ffc400;font-weight:800;letter-spacing:3px}
-.estado{margin:16px 0;border:2px solid #2ee66b;border-radius:14px;padding:14px;background:#052b12;font-weight:700;font-size:18px}
-.row{display:flex;gap:12px}button{flex:1;border:0;border-radius:16px;padding:18px 8px;font-size:20px;font-weight:900}
-#btn{background:#22e05e;color:#000}#btn.activo{background:#ff3b30;color:#fff}#scan{background:#22e05e;color:#000}
-.resumen{margin:14px 2px;color:#c8f7d4;font-weight:700;line-height:1.4}
-.card{border:2px solid #ffc400;border-left:10px solid #ffc400;border-radius:18px;padding:16px;margin:14px 0;background:#052b12}
-.card.vencida{opacity:.55;border-color:#666;border-left-color:#666}
-.top{display:flex;align-items:center;gap:10px}.foto{width:54px;height:54px;flex:0 0 54px;border-radius:14px;object-fit:cover;background:#0a2e16;border:2px solid #2ee66b}
-.nombre{font-size:21px;font-weight:900;overflow:hidden}.ticker{font-size:15px;color:#7dff9e;font-weight:800}
-.etiqueta{color:#ffc400;font-weight:900;font-size:13px}.etiqueta.roja{color:#ff8a80}
-.score{margin-left:auto;font-size:28px;font-weight:900}.bars{display:flex;gap:6px;margin:14px 0}
-.bar{height:14px;flex:1;border-radius:8px;background:#173d24}.bar.on{background:#ffc400}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:17px}
-.chips{margin-top:12px;display:flex;flex-wrap:wrap;gap:8px}
-.chip{border:1px solid #2ee66b;color:#7dff9e;border-radius:999px;padding:6px 10px;font-weight:800;font-size:14px}
-.chip.malo{border-color:#ff3b30;color:#ff8a80}.chip.tema{border-color:#ffc400;color:#ffd94d}
-.nota{margin-top:12px;color:#c8f7d4}.contract{margin-top:12px;background:#000;border:1px solid #315c3d;border-radius:12px;padding:12px;word-break:break-all;font-family:monospace}
-.copy{width:100%;margin-top:12px;background:#22e05e;color:#000}.vacio{color:#c8f7d4;padding:18px 4px;font-weight:700}
-</style></head><body><div class="wrap">
-<div class="head"><canvas id="radar" width="224" height="224"></canvas>
-<div><h1>COMANDO 34</h1><h2>V1.9.5 SOMBRA</h2><div class="sub">FRANCOTIRADOR</div></div></div>
-<div class="estado" id="estado">Radar detenido. Toca ACTIVAR RADAR.</div>
-<div class="row"><button id="btn" onclick="alternar()">ACTIVAR RADAR</button>
-<button id="scan" onclick="escanear()">ESCANEAR<br>AHORA</button></div>
-<div class="resumen" id="resumen"></div><div id="lista"></div></div>
+*{box-sizing:border-box}body{margin:0;background:#021207;color:#eaffef;font-family:Arial,sans-serif;padding:14px 14px 90px}
+.top{display:flex;gap:14px;align-items:center}.radar{width:92px;height:92px;border:3px solid #19ff6a;border-radius:50%;position:relative;overflow:hidden;background:radial-gradient(circle,#063d18 0 18%,transparent 19%),repeating-radial-gradient(circle,transparent 0 20px,#0a7a33 21px 23px)}
+.radar:before{content:"";position:absolute;inset:0;background:conic-gradient(from 0deg,rgba(25,255,106,.55),transparent 70deg);animation:spin 2.4s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+h1{margin:0;font-size:34px}.ver{color:#19ff6a;font-size:28px;font-weight:900}.sub{color:#ffb300;letter-spacing:4px;font-weight:900}
+.live{border:2px solid #19ff6a;border-radius:16px;padding:14px;margin:16px 0;font-size:20px;font-weight:800}
+button{border:0;border-radius:16px;padding:18px;font-size:20px;font-weight:900;cursor:pointer}
+.row{display:flex;gap:12px}.row button{flex:1}.on{background:#19ff6a;color:#001b08}.off{background:#ff3131;color:#fff}
+.stats{font-size:18px;line-height:1.55;margin:16px 2px}
+.card{border:3px solid #ffb300;border-left-width:12px;border-radius:20px;padding:16px;margin:16px 0;background:#04240f}
+.card.verde{border-color:#19ff6a}.card.naranja{border-color:#ff8a00}.card.amarillo{border-color:#ffd400}.card.rojo{border-color:#ff3131;opacity:.82}
+.head{display:flex;gap:12px;align-items:center}.pic{width:72px;height:72px;border:2px solid #19ff6a;border-radius:16px;object-fit:cover;background:#063d18}
+.name{font-size:25px;font-weight:900;word-break:break-word}.sym{color:#19ff6a;font-weight:900;font-size:20px}
+.score{margin-left:auto;font-size:34px;font-weight:900}.state{font-weight:900}
+.bars{display:flex;gap:8px;margin:14px 0}.bar{height:16px;flex:1;border-radius:99px;background:#123d22}.bar.f{background:#ffd400}
+.verde .bar.f{background:#19ff6a}.naranja .bar.f{background:#ff8a00}.rojo .bar.f{background:#ff3131}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:18px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.chip{border:2px solid #19ff6a;border-radius:99px;padding:7px 12px;font-weight:900}
+.chip.warn{border-color:#ffb300;color:#ffd400}.chip.bad{border-color:#ff3131;color:#ff6b6b}
+.contract{word-break:break-all;font-size:14px;background:#021207;padding:10px;border-radius:12px}
+.copy{width:100%;background:#19ff6a;color:#001b08;margin-top:10px;padding:14px}
+.miss{color:#ffd9a0;font-size:15px;margin-top:10px;line-height:1.45}.upd{color:#9fe8b5;font-size:14px}
+a{color:#54b9ff}
+</style></head><body>
+<div class="top"><div class="radar"></div><div><h1>COMANDO 34</h1><div class="ver">V2.0 SOMBRA</div><div class="sub">FRANCOTIRADOR</div></div></div>
+<div class="live" id="live">⚪ SIN ACTIVAR</div>
+<div class="row"><button id="toggle" class="on">ACTIVAR RADAR</button><button id="scan" class="on">ESCANEAR AHORA</button></div>
+<div class="stats" id="stats"></div>
+<div id="cards"></div>
 <script>
-let ws=null,activo=false,total=0,obs=0,desc=0,angulo=0,tokens=[],blips=[],vistos={},devs={},palabras={},solUsd=0,ultimoMotivo='',ultimoDato=0,descPump=0,descMc=0,ultimoPintar=0;
-const btn=document.getElementById('btn'),estado=document.getElementById('estado'),resumen=document.getElementById('resumen'),lista=document.getElementById('lista'),cv=document.getElementById('radar'),ctx=cv.getContext('2d');
-const TEMAS=[['IA',['AI','AGENT','GPT','BOT','NEURAL','ROBOT']],['POLÍTICA',[' TRUMP','MAGA',' BIDEN',' MILEI','PRESIDENT','ELECTION']],[' 【entity-ELON¦canonical_name=Elon Musk】/X',[' 【entity-ELON¦canonical_name=Elon Musk】',' 【entity-MUSK¦canonical_name=Elon Musk】',' 【entity-TESLA¦canonical_name=TESLA】',' 【entity-SPACEX¦canonical_name=SPACEX】','GROK']],['GATO',['CAT','GATO','MEOW','KITTY','NEKO']],['PERRO',['DOG','PERRO','SHIB','DOGE','PUPPY','BONK']],['RANA',['PEPE','FROG','RANA','TOAD']],['NAVIDAD',['SANTA','XMAS','CHRISTMAS','NAVIDAD','GRINCH']],['DEPORTE',['CRICKET','FOOTBALL','SOCCER',' 【entity-NBA¦canonical_name=NBA】',' 【entity-NFL¦canonical_name=NFL】','GOAL','TOP']],['DINERO',['MOON','RICH','MILLION','GOLD','MONEY','PUMP']],['MEME',['WOJAK','CHAD','BASED','SIGMA','GIGACHAD']]];
-function precioSol(){fetch('https://api.binance.com/api/v3/ticker/price?symbol=SOLUSDT').then(r=>r.json()).then(d=>{solUsd=Number(d.price||solUsd)}).catch(()=>{})}
-precioSol();setInterval(precioSol,30000);
-function ipfs(u){u=String(u||'');return u.indexOf('ipfs://')===0?'https://ipfs.io/ipfs/'+u.slice(7):u}
-function esc(t){return String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function chipsSocial(t){let c='';if(t.mayhem)c+='<span class="chip malo">MAYHEM</span>';
-if(t.redes.twitter)c+='<span class="chip">CON X</span>';else if(t.fuentes>=2)c+='<span class="chip malo">SIN X</span>';else c+='<span class="chip tema">X SIN CONFIRMAR</span>';
-if(t.redes.website)c+='<span class="chip">CON WEB</span>';if(t.redes.telegram)c+='<span class="chip">CON TELEGRAM</span>';return c}
-function cargarMeta(t,uri){if(!uri)return;fetch('/meta?uri='+encodeURIComponent(uri)).then(r=>r.json()).then(m=>{
-if(!m||!Object.keys(m).length)return;if(!t.metaOk){t.metaOk=true;t.fuentes++}
-if(m.image&&!t.imagen)t.imagen=ipfs(m.image);if(m.twitter)t.redes.twitter=m.twitter;
-if(m.website)t.redes.website=m.website;if(m.telegram)t.redes.telegram=m.telegram;pintarSuave()}).catch(()=>{})}
-function cargarPump(t){fetch('/coin?mint='+t.mint).then(r=>r.json()).then(d=>{
-if(!d||!d.mint)return;if(!t.pumpOk){t.pumpOk=true;t.fuentes++}
-if(d.image_uri&&!t.imagen)t.imagen=ipfs(d.image_uri);if(d.twitter)t.redes.twitter=d.twitter;
-if(d.website)t.redes.website=d.website;if(d.telegram)t.redes.telegram=d.telegram;
-if(d.mayhem_mode||d.is_mayhem_mode)t.mayhem=true;
-if(Number(d.usd_market_cap)>0)t.mcUsd=Number(d.usd_market_cap);pintarSuave()}).catch(()=>{})}
-function seguirDex(t){if(Date.now()-t.nacio>180000)return;
-fetch('https://api.dexscreener.com/latest/dex/tokens/'+t.mint).then(r=>r.json()).then(d=>{
-const pares=(d&&d.pairs)||[];if(!pares.length)return;if(!t.dexOk){t.dexOk=true;t.fuentes++}
-const p=pares[0];if(p.info){if(p.info.imageUrl&&!t.imagen)t.imagen=p.info.imageUrl;
-if(p.info.socials)p.info.socials.forEach(x=>{t.redes[x.type]=x.url});
-if(p.info.websites&&p.info.websites.length)t.redes.website=p.info.websites[0].url}pintarSuave()}).catch(()=>{})}
-setInterval(()=>{if(!activo)return;tokens.forEach(t=>{seguirDex(t);if(!t.pumpOk||!t.imagen)cargarPump(t)})},6000);
-setInterval(()=>{const ahora=Date.now();tokens=tokens.filter(t=>ahora-t.nacio<120000);
-tokens.sort((a,b)=>((ahora-a.nacio>15000?1:0)-(ahora-b.nacio>15000?1:0))||b.nacio-a.nacio);
-if(activo){const hace=ultimoDato?Math.floor((ahora-ultimoDato)/1000):0;
-estado.textContent=(ultimoDato&&hace>30)?'🔴 KILL SWITCH: fuente callada hace '+hace+'s · '+new Date().toLocaleTimeString():'🟢 EN VIVO '+new Date().toLocaleTimeString()+(ultimoDato?' · último nacimiento hace '+hace+'s':' · conectando…');pintar()}
-resumenPintar()},1000);
-function pintarRadar(){const c=112;ctx.clearRect(0,0,224,224);
-const g=ctx.createRadialGradient(c,c,8,c,c,108);g.addColorStop(0,'#0a4d22');g.addColorStop(.55,'#043314');g.addColorStop(1,'#010d05');
-ctx.fillStyle=g;ctx.beginPath();ctx.arc(c,c,108,0,6.283);ctx.fill();
-if(activo){angulo+=0.045;for(let i=0;i<40;i++){ctx.fillStyle='rgba(46,230,107,'+(0.55*Math.pow(1-i/40,1.6))+')';
-ctx.beginPath();ctx.moveTo(c,c);ctx.arc(c,c,104,angulo-(i+1)*0.04,angulo-i*0.04);ctx.closePath();ctx.fill()}}
-ctx.strokeStyle='#2ee66b';ctx.lineWidth=4;ctx.shadowColor='#2ee66b';ctx.shadowBlur=18;
-[34,68,104].forEach(r=>{ctx.beginPath();ctx.arc(c,c,r,0,6.283);ctx.stroke()});
-ctx.shadowBlur=0;ctx.strokeStyle='rgba(125,255,158,.75)';ctx.lineWidth=2;
-ctx.beginPath();ctx.moveTo(c,8);ctx.lineTo(c,216);ctx.moveTo(8,c);ctx.lineTo(216,c);ctx.stroke();
-if(activo){ctx.strokeStyle='#eaffef';ctx.lineWidth=6;ctx.lineCap='round';ctx.shadowColor='#2ee66b';ctx.shadowBlur=24;
-ctx.beginPath();ctx.moveTo(c,c);ctx.lineTo(c+104*Math.cos(angulo),c+104*Math.sin(angulo));ctx.stroke();ctx.shadowBlur=0}
-blips.forEach(b=>{const x=c+b.r*Math.cos(b.a),y=c+b.r*Math.sin(b.a);let dif=(angulo-b.a)%6.283;if(dif<0)dif+=6.283;
-ctx.globalAlpha=activo?Math.max(.45,1-dif/6.283):.9;ctx.strokeStyle=b.color;ctx.lineWidth=3;ctx.shadowColor=b.color;ctx.shadowBlur=20;
-ctx.beginPath();ctx.arc(x,y,b.s+6,0,6.283);ctx.stroke();ctx.fillStyle=b.color;
-ctx.beginPath();ctx.arc(x,y,b.s,0,6.283);ctx.fill();ctx.shadowBlur=0;ctx.globalAlpha=1});
-ctx.fillStyle='#eaffef';ctx.shadowColor='#2ee66b';ctx.shadowBlur=20;
-ctx.beginPath();ctx.arc(c,c,7,0,6.283);ctx.fill();ctx.shadowBlur=0;requestAnimationFrame(pintarRadar)}
-pintarRadar();
-function resumenPintar(){resumen.innerHTML='Nacidos '+total+' · Verdes 0 · Observación '+obs+' · Descartados '+desc+'<br>'+new Date().toLocaleTimeString()+(solUsd?' · SOL $'+solUsd.toFixed(2):'')+'<br>Descartes: no-pump '+descPump+' · MC fuera '+descMc+(ultimoMotivo?' · Último: '+esc(ultimoMotivo):'')}
-function notaDe(t){let n=0;const edad=(Date.now()-t.nacio)/1000;
-if(edad<=15)n+=1;if(t.redes.twitter)n+=1;if(t.devNuevo)n+=1;if(t.compras>=6)n+=2;
-if(t.tx>=15)n+=1;if(t.volumen>=300&&t.volumen<t.mcUsd*0.5)n+=2;
-if(t.compras>1&&t.ventas<t.compras)n+=1;if(t.compras>0&&t.volCompras/t.compras>=15)n+=1;
-if(t.mcUsd>0&&t.volumen>=t.mcUsd*0.5)n-=2;if(t.mayhem)n-=3;if(edad>15)n-=2;
-return Math.max(0,Math.min(10,n))}
-function pintar(){if(!tokens.length){lista.innerHTML='<div class="vacio">Escuchando nacimientos Pump.fun…</div>';return}
-lista.innerHTML=tokens.map(t=>{const nota=notaDe(t),edad=Math.floor((Date.now()-t.nacio)/1000),vencida=edad>15;
-let bars='',on=Math.round(nota/10*4);for(let i=0;i<4;i++)bars+='<div class="bar '+(i<on?'on':'')+'"></div>';
-let chips=t.chips+chipsSocial(t);
-if(t.mcUsd>0&&t.volumen>=t.mcUsd*0.5)chips+='<span class="chip malo">VOLUMEN ANORMAL</span>';
-if(t.ventas>=t.compras&&t.tx>1)chips+='<span class="chip malo">VENTAS DOMINAN</span>';
-const ticket=t.compras?Math.round(t.volCompras/t.compras):0;
-return '<div class="card'+(vencida?' vencida':'')+'"><div class="top">'+
-(t.imagen?'<img class="foto" src="'+esc(t.imagen)+'" alt="">':'<div class="foto"></div>')+
-'<div class="nombre">'+esc(t.nombre)+'<div class="ticker">'+esc(t.symbol)+' · <span class="etiqueta'+(vencida?' roja':'')+'">'+(vencida?'VENCIDA · NO ENTRAR':'OBSERVACIÓN')+'</span></div></div>'+
-'<div class="score">'+nota+'<small>/10</small></div></div><div class="bars">'+bars+'</div><div class="grid">'+
-'<div>MC <b>$'+(t.mcUsd/1000).toFixed(2)+'K</b></div><div>Edad <b>'+(vencida?'vencida '+edad+'s':edad+'s')+'</b></div>'+
-'<div>Compra inicial <b>'+t.buy+'</b></div><div>TX <b>'+t.tx+'</b></div>'+
-'<div>Compras <b>'+t.compras+'</b> · Ventas <b>'+t.ventas+'</b></div><div>Volumen <b>$'+t.volumen.toFixed(0)+'</b></div>'+
-'<div>Ticket prom. <b>$'+ticket+'</b></div><div>Velocidad <b>'+(edad>0?(t.compras/Math.max(1,edad)).toFixed(1):'0')+'/s</b></div></div>'+
-(chips?'<div class="chips">'+chips+'</div>':'')+
-'<div class="nota">Dato faltante: titulares, top, sniper, bundle, % dev, TOFFEE/SEO. Dato faltante = 0.</div>'+
-'<div class="contract">'+esc(t.mint)+'</div><button class="copy" onclick="copiar(\''+t.mint+'\',this)">COPIAR CONTRATO</button></div>'}).join('')}
-function pintarSuave(){const a=Date.now();if(a-ultimoPintar>500){ultimoPintar=a;pintar()}}
-function copiar(txt,el){if(navigator.clipboard)navigator.clipboard.writeText(txt);
-el.textContent='CONTRATO COPIADO';setTimeout(()=>el.textContent='COPIAR CONTRATO',1500)}
-function lecturaPrincipio(d){let chips='',devNuevo=false;const dev=d.traderPublicKey||'';
-if(dev){devs[dev]=(devs[dev]||0)+1;
-if(devs[dev]>=3)chips+='<span class="chip malo">DEV REPETIDO x'+devs[dev]+'</span>';
-else if(devs[dev]===2)chips+='<span class="chip">DEV 2ª VEZ</span>';
-else{chips+='<span class="chip">DEV NUEVO</span>';devNuevo=true}}
-const texto=((d.name||'')+' '+(d.symbol||'')).toUpperCase();
-TEMAS.forEach(par=>{if(par[1].some(k=>texto.indexOf(k)>=0))chips+='<span class="chip tema">TEMA: '+par[0]+'</span>'});
-let caliente='';texto.split(/[^A-Z0-9]+/).forEach(p=>{if(p.length>=3){palabras[p]=(palabras[p]||0)+1;if(palabras[p]>=3)caliente=p+' x'+palabras[p]}});
-if(caliente)chips+='<span class="chip">PALABRA DE MODA: '+esc(caliente)+'</span>';
-return{chips:chips,devNuevo:devNuevo}}
-function conectar(){ws=new WebSocket('wss://pumpportal.fun/api/data');
-ws.onopen=()=>{ws.send(JSON.stringify({method:'subscribeNewToken'}));
-tokens.forEach(t=>ws.send(JSON.stringify({method:'subscribeTokenTrade',keys:[t.mint]})));ultimoDato=Date.now()};
-ws.onmessage=ev=>{try{const d=JSON.parse(ev.data),mint=d.mint||'';if(!mint)return;
-if(d.txType==='buy'||d.txType==='sell'){const t=tokens.find(x=>x.mint===mint);if(!t)return;
-const usd=Number(d.solAmount||0)*solUsd;t.tx++;t.volumen+=usd;
-if(d.txType==='buy'){t.compras++;t.volCompras+=usd}else t.ventas++;
-const mc=Number(d.marketCapSol||0)*solUsd;if(mc>0)t.mcUsd=mc;pintarSuave();return}
-if(vistos[mint])return;vistos[mint]=1;total++;ultimoDato=Date.now();
-let h=0;for(let i=0;i<mint.length;i++)h=(h*31+mint.charCodeAt(i))%1000;
-if(!mint.endsWith('pump')){desc++;descPump++;ultimoMotivo='contrato no termina en pump';
-blips.push({a:h/1000*6.283,r:28+(h%70),s:6,color:'#ff8a00'});blips=blips.slice(-60);resumenPintar();return}
-const lectura=lecturaPrincipio(d),mcUsd=solUsd?Number(d.marketCapSol||0)*solUsd:0;
-if(!solUsd||mcUsd<1200||mcUsd>15000){desc++;descMc++;
-ultimoMotivo=!solUsd?'sin precio SOL en vivo':'MC $'+(mcUsd/1000).toFixed(2)+'K fuera de $1.2K-$15K';
-blips.push({a:h/1000*6.283,r:28+(h%70),s:7,color:'#ff3b30'});blips=blips.slice(-60);resumenPintar();return}
-obs++;const symRaw=(d.symbol||'').toUpperCase();
-const symbol=/^[A-Z0-9 ._-]+$/.test(symRaw)?symRaw:'TICKER NO LEGIBLE';
-const buySol=Number(d.solAmount||0),buyUsd=buySol*solUsd;
-const t={nombre:d.name||'Sin nombre',symbol:symbol,mcUsd:mcUsd,buy:buySol>0?'$'+buyUsd.toFixed(0):'sin dato',
-mint:mint,nacio:Date.now(),chips:lectura.chips,devNuevo:lectura.devNuevo,redes:{},fuentes:0,dexOk:false,metaOk:false,pumpOk:false,imagen:'',mayhem:false,
-tx:buySol>0?1:0,volumen:buyUsd,volCompras:buyUsd,compras:buySol>0?1:0,ventas:0};
-tokens.unshift(t);tokens=tokens.slice(0,10);
-ws.send(JSON.stringify({method:'subscribeTokenTrade',keys:[mint]}));
-cargarMeta(t,d.uri);cargarPump(t);setTimeout(()=>{cargarPump(t);seguirDex(t)},4000);
-blips.push({a:h/1000*6.283,r:28+(h%70),s:9,color:'#ffc400'});blips=blips.slice(-60);
-if(navigator.vibrate)navigator.vibrate(80);pintar();resumenPintar()}catch(e){}};
-ws.onerror=()=>{try{ws.close()}catch(e){}};
-ws.onclose=()=>{ws=null;if(activo)setTimeout(()=>{if(activo&&!ws)conectar()},2000)}}
-function activar(){if(activo)return;activo=true;ultimoDato=0;btn.classList.add('activo');btn.textContent='DESACTIVAR';pintar();resumenPintar();conectar()}
-function detener(){activo=false;const s=ws;ws=null;btn.classList.remove('activo');btn.textContent='ACTIVAR RADAR';
-estado.textContent='Radar detenido. Toca ACTIVAR RADAR.';if(s)s.close()}
-function alternar(){if(activo)detener();else activar()}
-function escanear(){precioSol();if(!activo){activar();return}if(!ws)conectar();
-tokens.forEach(t=>{seguirDex(t);cargarPump(t)});resumenPintar()}
-resumenPintar();
+let ws=null,active=false,solUsd=0,lastBirth=0,counts={born:0,green:0,obs:0,discard:0,nopump:0,mcout:0};
+let tokens=new Map(),lastDiscard="—";
+const $=id=>document.getElementById(id);
+const fmt$=v=>v==null||isNaN(v)?"sin dato":(v>=1000?"$"+(v/1000).toFixed(2)+"K":"$"+Number(v).toFixed(v<10?2:0));
+const now=()=>Date.now();
+async function loadSol(){try{let d=await(await fetch("/api/sol")).json();if(d.ok)solUsd=d.price}catch(e){}}
+loadSol();setInterval(loadSol,30000);
+function stats(){
+ $("stats").innerHTML=`Nacidos ${counts.born} · Verdes ${counts.green} · Observación ${counts.obs} · Descartados ${counts.discard}<br>`+
+ `${new Date().toLocaleTimeString()} · SOL ${solUsd?"$"+solUsd.toFixed(2):"sin dato"}<br>`+
+ `Descartes: no-pump ${counts.nopump} · MC fuera ${counts.mcout} · Último: ${lastDiscard}`;
+ let age=lastBirth?Math.floor((now()-lastBirth)/1000):"—";
+ $("live").innerHTML=active?`🟢 EN VIVO ${new Date().toLocaleTimeString()} · último nacimiento hace ${age}s`:"⚪ SIN ACTIVAR";
+}
+setInterval(()=>{stats();tokens.forEach(t=>{if(!t.dead)render(t)})},1000);
+function connect(){
+ ws=new WebSocket("wss://pumpportal.fun/api/data");
+ ws.onopen=()=>ws.send(JSON.stringify({method:"subscribeNewToken"}));
+ ws.onmessage=e=>{try{let d=JSON.parse(e.data);if(d.txType==="create")birth(d);else if(d.mint&&tokens.has(d.mint))trade(tokens.get(d.mint),d)}catch(x){}};
+ ws.onclose=()=>{if(active)setTimeout(connect,1500)};
+}
+$("toggle").onclick=()=>{
+ active=!active;
+ $("toggle").textContent=active?"DESACTIVAR":"ACTIVAR RADAR";
+ $("toggle").className=active?"off":"on";
+ if(active)connect();else if(ws)ws.close();
+ stats();
+};
+$("scan").onclick=()=>{if(!active)$("toggle").click();stats()};
+function birth(d){
+ counts.born++;lastBirth=now();
+ let mint=d.mint||"";
+ if(!mint.endsWith("pump")){counts.discard++;counts.nopump++;lastDiscard="contrato no termina en pump";stats();return}
+ if(tokens.has(mint)){counts.discard++;lastDiscard="clon / repetido";stats();return}
+ let mc=(d.marketCapSol||0)*solUsd;
+ if(solUsd&&mc&&(mc<700||mc>25000)){counts.discard++;counts.mcout++;lastDiscard="MC fuera de rango "+fmt$(mc);stats();return}
+ let initSol=d.solAmount||0;
+ let t={mint,name:d.name||"sin nombre",symbol:d.symbol||"",uri:d.uri||"",dev:d.traderPublicKey||"",
+  born:now(),updated:now(),lastTx:now(),mc:mc,maxMc:mc,init:initSol*solUsd,tx:initSol>0?1:0,
+  buys:initSol>0?1:0,sells:0,vol:initSol*solUsd,holders:null,devMints:null,devPct:null,
+  image:"",twitter:"",metaOk:false,jupOk:false,mayhem:!!d.is_mayhem_mode,buyers:new Set(),
+  earlyBuys:0,bundle:0,sellStreak:0,dead:false,state:"amarillo",score:0,missing:[]};
+ if(t.dev)t.buyers.add(t.dev);
+ tokens.set(mint,t);
+ if(ws&&ws.readyState===1)ws.send(JSON.stringify({method:"subscribeTokenTrade",keys:[mint]}));
+ makeCard(t);enrich(t);render(t);stats();
+}
+async function enrich(t){
+ try{let m=await(await fetch("/api/meta?uri="+encodeURIComponent(t.uri))).json();
+  if(m.ok){t.metaOk=true;t.image=m.image||"";t.twitter=m.twitter||""}}catch(e){}
+ render(t);
+ for(let i=0;i<6&&!t.dead;i++){
+  try{let j=await(await fetch("/api/jup?mint="+t.mint)).json();
+   if(j.ok){t.jupOk=true;if(j.holders!=null)t.holders=j.holders;if(j.devMints!=null)t.devMints=j.devMints;
+    if(j.devPct!=null)t.devPct=j.devPct;if(j.mcap&&!t.mc)t.mc=j.mcap}}catch(e){}
+  render(t);await new Promise(r=>setTimeout(r,8000));
+ }
+}
+function trade(t,d){
+ let sol=Math.abs(d.solAmount||0),usd=sol*solUsd;
+ t.tx++;t.vol+=usd;t.lastTx=now();t.updated=now();
+ if(d.marketCapSol&&solUsd)t.mc=d.marketCapSol*solUsd;
+ if(t.mc>t.maxMc)t.maxMc=t.mc;
+ let age=(now()-t.born)/1000;
+ if(d.txType==="buy"){t.buys++;t.sellStreak=0;
+   if(d.traderPublicKey){if(age<=2&&!t.buyers.has(d.traderPublicKey))t.earlyBuys++;t.buyers.add(d.traderPublicKey)}
+   if(age<=1)t.bundle++;
+ }else if(d.txType==="sell"){t.sells++;t.sellStreak++}
+ render(t);
+}
+function evaluate(t){
+ let age=Math.max(1,(now()-t.born)/1000),drop=t.maxMc?Math.max(0,(1-t.mc/t.maxMc)*100):0;
+ let cold=(now()-t.lastTx)/1000,score=0,miss=[];
+ if(t.init>=20)score+=2;else if(t.init>0)score+=1;else miss.push("compra inicial");
+ if(t.tx>=8)score+=2;else if(t.tx>=4)score+=1;
+ if(t.buys>t.sells*1.5&&t.buys>=3)score+=1;
+ if(t.holders!=null){if(t.holders>=10)score+=2;else if(t.holders>=5)score+=1}else miss.push("titulares");
+ if(t.devMints!=null){if(t.devMints<=3)score+=1;else if(t.devMints>50)score-=2}else miss.push("historial dev");
+ if(t.devPct!=null){if(t.devPct>20)score-=2}else miss.push("% dev");
+ if(t.twitter)score+=1;else miss.push(t.metaOk?"X no presente":"X sin confirmar");
+ if(t.image)score+=0;else miss.push("foto");
+ miss.push("top holder","TOFFEE/SEO");
+ if(t.mayhem)score-=3;
+ if(drop>=35)score-=3;else if(drop>=20)score-=2;else if(drop>=10)score-=1;
+ if(t.sellStreak>=3)score-=3;else if(t.sellStreak===2)score-=1;
+ if(t.bundle>=3)score-=2;
+ if(t.earlyBuys>=4)score-=1;
+ if(cold>45&&age>60)score-=3;
+ if(t.tx===0)score=Math.min(score,1);
+ if(t.holders==null||t.devMints==null)score=Math.min(score,7);
+ score=Math.max(0,Math.min(10,Math.round(score)));
+ let state=score>=8?"verde":score>=6?"naranja":score>=3?"amarillo":"rojo";
+ if(t.mayhem||drop>=40||t.sellStreak>=4||(cold>60&&age>75))state="rojo";
+ t.score=score;t.state=state;t.missing=miss;t.drop=drop;t.cold=cold;
+ return t;
+}
+function recount(){
+ counts.green=0;counts.obs=0;let red=0;
+ tokens.forEach(t=>{evaluate(t);if(t.state==="verde")counts.green++;else if(t.state==="rojo")red++;else counts.obs++});
+ counts.discard=counts.nopump+counts.mcout+red;
+}
+function makeCard(t){
+ let el=document.createElement("div");el.id="c-"+t.mint;$("cards").prepend(el);t.el=el;
+}
+function render(t){
+ evaluate(t);recount();
+ let age=Math.floor((now()-t.born)/1000),vel=t.tx/Math.max(1,age);
+ let ticket=t.tx?t.vol/t.tx:0,bars=Math.max(0,Math.min(4,Math.ceil(t.score/2.5)));
+ let label={verde:"VERDE CONFIRMADO",naranja:"CONFIRMACIÓN",amarillo:"OBSERVACIÓN",rojo:"DESCARTADO"}[t.state];
+ let devChip=t.devMints==null?`<span class="chip warn">DEV SIN HISTORIAL</span>`:
+   t.devMints<=1?`<span class="chip">DEV NUEVO VERIFICADO</span>`:`<span class="chip ${t.devMints>50?"bad":"warn"}">DEV ${t.devMints} MONEDAS</span>`;
+ let xChip=t.twitter?`<span class="chip">X PRESENTE SIN VERIFICAR</span>`:
+   `<span class="chip warn">${t.metaOk?"SIN X":"X SIN CONFIRMAR"}</span>`;
+ t.el.className="card "+t.state;
+ t.el.innerHTML=`
+ <div class="head">${t.image?`<img class="pic" src="${t.image}">`:`<div class="pic"></div>`}
+ <div><div class="name">${t.name}</div><div class="sym">${t.symbol} · <span class="state">${label}</span></div>
+ <div class="upd">actualizado hace ${Math.floor((now()-t.updated)/1000)}s</div></div>
+ <div class="score">${t.score}/10</div></div>
+ <div class="bars">${[1,2,3,4].map(i=>`<div class="bar ${i<=bars?"f":""}"></div>`).join("")}</div>
+ <div class="grid">
+ <div>MC <b>${fmt$(t.mc)}</b></div><div>Edad <b>${age}s</b></div>
+ <div>MC máximo <b>${fmt$(t.maxMc)}</b></div><div>Caída <b>-${t.drop.toFixed(1)}%</b></div>
+ <div>Compra inicial <b>${fmt$(t.init)}</b></div><div>TX <b>${t.tx}</b></div>
+ <div>Compras <b>${t.buys}</b> · Ventas <b>${t.sells}</b></div><div>Volumen <b>${fmt$(t.vol)}</b></div>
+ <div>Ticket prom. <b>${fmt$(ticket)}</b></div><div>Velocidad <b>${vel.toFixed(1)}/s</b></div>
+ <div>Titulares <b>${t.holders==null?"sin dato":t.holders}</b></div><div>Última TX <b>hace ${Math.floor(t.cold)}s</b></div>
+ <div>Sniper temprano <b>${t.earlyBuys}</b></div><div>Bundle 1s <b>${t.bundle}</b></div>
+ <div>% dev <b>${t.devPct==null?"sin dato":Number(t.devPct).toFixed(1)+"%"}</b></div>
+ <div>Compradores únicos <b>${t.buyers.size}</b></div>
+ </div>
+ <div class="chips">${devChip}${xChip}${t.mayhem?`<span class="chip bad">MAYHEM -3</span>`:""}
+ ${t.sellStreak>=2?`<span class="chip bad">VENTAS EN CASCADA ${t.sellStreak}</span>`:""}</div>
+ <div class="contract">${t.mint}</div>
+ <button class="copy" onclick="navigator.clipboard.writeText('${t.mint}');this.textContent='CONTRATO COPIADO ✅'">COPIAR CONTRATO</button>
+ <div class="miss">Dato faltante = 0: ${t.missing.join(", ")}</div>`;
+ stats();
+}
+stats();
 </script></body></html>"""
-def traer(url):
- try:
-  req=urllib.request.Request(url,headers={"User-Agent":"Mozilla/5.0"})
-  with urllib.request.urlopen(req,timeout=5) as r:return r.read()
- except Exception:return b"{}"
-class H(BaseHTTPRequestHandler):
- def do_GET(self):
-  u=urllib.parse.urlparse(self.path);q=urllib.parse.parse_qs(u.query)
-  if u.path=="/coin":
-   mint=(q.get("mint")or[""])[0];body=b"{}"
-   if mint.isalnum() and 30<len(mint)<60:
-    body=traer("https://frontend-api-v3.pump.fun/coins/"+mint)
-   tipo="application/json"
-  elif u.path=="/meta":
-   uri=(q.get("uri")or[""])[0]
-   if uri.startswith("ipfs://"):uri="https://ipfs.io/ipfs/"+uri[7:]
-   body=traer(uri)if uri.startswith("https://")else b"{}";tipo="application/json"
-  else:body=PAGE.encode();tipo="text/html; charset=utf-8"
-  self.send_response(200);self.send_header("Content-Type",tipo)
-  self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
- def log_message(self,*a):pass
-if __name__=="__main__":
- ThreadingHTTPServer(("0.0.0.0",int(os.environ.get("PORT","10000"))),H).serve_forever()
+
+@app.get("/", response_class=HTMLResponse)
+def home():
+    return HTML
