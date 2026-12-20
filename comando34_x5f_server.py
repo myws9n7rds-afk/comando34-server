@@ -236,3 +236,6 @@ stats();
 @app.get("/", response_class=HTMLResponse)
 def home():
     return HTML
+if __name__ == "__main__":
+    import os, uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
